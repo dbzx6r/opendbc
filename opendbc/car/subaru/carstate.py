@@ -3,7 +3,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
-from opendbc.car.subaru.values import DBC, CanBus, SubaruFlags
+from opendbc.car.subaru.values import CAR, DBC, CanBus, SubaruFlags
 from opendbc.car import CanSignalRateCalculator
 
 from opendbc.sunnypilot.car.subaru.mads import MadsCarState
@@ -15,8 +15,9 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     CarStateBase.__init__(self, CP, CP_SP)
     MadsCarState.__init__(self, CP, CP_SP)
     SnGCarState.__init__(self, CP, CP_SP)
-    can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
-    self.shifter_values = can_define.dv["Transmission"]["Gear"]
+    if CP.carFingerprint != CAR.SUBARU_WRX_2026:
+      can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
+      self.shifter_values = can_define.dv["Transmission"]["Gear"]
 
     self.angle_rate_calulator = CanSignalRateCalculator(50)
 
@@ -62,9 +63,14 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
       ret.leftBlindspot = (cp.vl["BSD_RCTA"]["L_ADJACENT"] == 1) or (cp.vl["BSD_RCTA"]["L_APPROACHING"] == 1)
       ret.rightBlindspot = (cp.vl["BSD_RCTA"]["R_ADJACENT"] == 1) or (cp.vl["BSD_RCTA"]["R_APPROACHING"] == 1)
 
-    cp_transmission = cp_alt if self.CP.flags & SubaruFlags.HYBRID else cp
-    can_gear = int(cp_transmission.vl["Transmission"]["Gear"])
-    ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(can_gear, None))
+    wrx = self.CP.carFingerprint == CAR.SUBARU_WRX_2026
+    if wrx:
+      # The tested manual lacks Transmission. Gear decoding is unverified on all WRX variants.
+      ret.gearShifter = structs.CarState.GearShifter.unknown
+    else:
+      cp_transmission = cp_alt if self.CP.flags & SubaruFlags.HYBRID else cp
+      can_gear = int(cp_transmission.vl["Transmission"]["Gear"])
+      ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(can_gear, None))
 
     if not (self.CP.flags & SubaruFlags.LKAS_ANGLE):
       ret.steeringAngleDeg = cp.vl["Steering_Torque"]["Steering_Angle"]
@@ -96,7 +102,8 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
       # TODO: ES_Brake->Cruise_Activated has been seen staying high when Crosstrek 2025 angle LKAS user pressed
       #  brake while engaged at a stop. ES_Status and ES_DashStatus->Signal7 correctly fell, but is either missing or
       #  always zero on hybrids. Probably need to split angle & hybrid. 0x27 and 0x225 on hybrids may work for them.
-      ret.cruiseState.enabled = cp_es_brake.vl["ES_Brake"]['Cruise_Activated'] != 0
+      cruise_msg = "ES_Status" if wrx else "ES_Brake"
+      ret.cruiseState.enabled = cp_es_brake.vl[cruise_msg]['Cruise_Activated'] != 0
       ret.cruiseState.available = cp_cam.vl["ES_DashStatus"]['Cruise_On'] != 0
     else:
       ret.cruiseState.enabled = cp_cruise.vl["CruiseControl"]["Cruise_Activated"] != 0
@@ -134,7 +141,8 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
                        (cp_es_distance.vl["ES_Brake"]["Brake_Pressure"] != 0)
 
         self.es_status_msg = copy.copy(cp_es_brake.vl["ES_Status"])
-        self.cruise_control_msg = copy.copy(cp_cruise.vl["CruiseControl"])
+        if not wrx:
+          self.cruise_control_msg = copy.copy(cp_cruise.vl["CruiseControl"])
 
     if not (self.CP.flags & SubaruFlags.HYBRID):
       self.es_distance_msg = copy.copy(cp_es_distance.vl["ES_Distance"])
@@ -144,7 +152,8 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
       self.es_infotainment_msg = copy.copy(cp_cam.vl["ES_Infotainment"])
 
     MadsCarState.update_mads(self, ret, can_parsers)
-    SnGCarState.update_sng(self, ret, can_parsers)
+    if not wrx:
+      SnGCarState.update_sng(self, ret, can_parsers)
 
     return ret, ret_sp
 

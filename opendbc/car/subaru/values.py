@@ -211,6 +211,11 @@ class CAR(Platforms):
     SUBARU_ASCENT.specs,
     flags=SubaruFlags.LKAS_ANGLE,
   )
+  SUBARU_WRX_2026 = SubaruGen2PlatformConfig(
+    [SubaruCarDocs("Subaru WRX tS 2026", "EyeSight Driver Assistance (6-speed manual)", car_parts=CarParts.common([CarHarness.subaru_d]))],
+    CarSpecs(wheelbase=2.675, steerRatio=13.5),
+    flags=SubaruFlags.LKAS_ANGLE,
+  )
 
 
 SUBARU_VERSION_REQUEST = bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER]) + \
@@ -275,6 +280,8 @@ FW_QUERY_CONFIG = FwQueryConfig(
   # We don't get the EPS from non-OBD queries on GEN2 cars. Note that we still attempt to match when it exists
   non_essential_ecus={
     Ecu.eps: [c for c in CAR if c.config.flags & SubaruFlags.GLOBAL_GEN2],
+    # The manual WRX engine ECU can miss the Gen2 powertrain query.
+    Ecu.engine: [CAR.SUBARU_WRX_2026],
   }
 )
 

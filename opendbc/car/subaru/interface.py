@@ -1,9 +1,10 @@
 from opendbc.car import get_safety_config, structs, uds
 from opendbc.car.disable_ecu import disable_ecu
+from opendbc.car.fw_versions import build_fw_dict, match_fw_to_car_exact
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.subaru.carcontroller import CarController
 from opendbc.car.subaru.carstate import CarState
-from opendbc.car.subaru.values import CAR, GLOBAL_ES_ADDR, SubaruFlags, SubaruSafetyFlags
+from opendbc.car.subaru.values import CAR, GLOBAL_ES_ADDR, CanBus, SubaruFlags, SubaruSafetyFlags
 
 
 class CarInterface(CarInterfaceBase):
@@ -20,6 +21,14 @@ class CarInterface(CarInterfaceBase):
     # - proper panda safety setup (use the correct cruise_activated bit, throttle from Throttle_Hybrid, etc)
     ret.dashcamOnly = bool(ret.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.LKAS_ANGLE | SubaruFlags.HYBRID))
     ret.autoResumeSng = False
+    if candidate == CAR.SUBARU_WRX_2026:
+      # Only the tS manual has recorded firmware. A family-level fuzzy match or
+      # evidence of an automatic transmission cannot establish the tested configuration.
+      tcm_present = any(fw.brand == "subaru" and fw.ecu == structs.CarParams.Ecu.transmission for fw in car_fw)
+      gear_message_present = any(fingerprint[bus].get(0x48) == 8 for bus in (CanBus.main, CanBus.alt))
+      live_fw = build_fw_dict(car_fw, filter_brand="subaru")
+      if not (tcm_present or gear_message_present) and candidate in match_fw_to_car_exact(live_fw, match_brand="subaru"):
+        ret.transmissionType = structs.CarParams.TransmissionType.manual
 
     # Detect infotainment message sent from the camera
     if not (ret.flags & SubaruFlags.PREGLOBAL) and 0x323 in fingerprint[2]:
