@@ -1,9 +1,10 @@
 from opendbc.car import get_safety_config, structs, uds
 from opendbc.car.disable_ecu import disable_ecu
-from opendbc.car.fw_versions import build_fw_dict, match_fw_to_car_exact
+from opendbc.car.fw_versions import build_fw_dict, match_fw_to_car
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.subaru.carcontroller import CarController
 from opendbc.car.subaru.carstate import CarState
+from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.values import CAR, GLOBAL_ES_ADDR, CanBus, SubaruFlags, SubaruSafetyFlags
 
 
@@ -27,7 +28,12 @@ class CarInterface(CarInterfaceBase):
       tcm_present = any(fw.brand == "subaru" and fw.ecu == structs.CarParams.Ecu.transmission for fw in car_fw)
       gear_message_present = any(fingerprint[bus].get(0x48) == 8 for bus in (CanBus.main, CanBus.alt))
       live_fw = build_fw_dict(car_fw, filter_brand="subaru")
-      if not (tcm_present or gear_message_present) and candidate in match_fw_to_car_exact(live_fw, match_brand="subaru"):
+      # Exact family matching permits one known response among multiple observed
+      # versions. For the tested configuration, every response at a recorded ECU must agree.
+      known_responses = all(live_fw.get((addr, sub_addr), set()).issubset(versions)
+                            for (_, addr, sub_addr), versions in FW_VERSIONS[candidate].items())
+      _, matches = match_fw_to_car(car_fw, "", allow_fuzzy=False, log=False)
+      if not (tcm_present or gear_message_present) and known_responses and matches == {candidate}:
         ret.transmissionType = structs.CarParams.TransmissionType.manual
 
     # Detect infotainment message sent from the camera

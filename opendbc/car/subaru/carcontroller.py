@@ -1,10 +1,13 @@
+import math
 import numpy as np
 from opendbc.can import CANPacker
-from opendbc.car import Bus, make_tester_present_msg
-from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_avoidance
+from opendbc.car import Bus, DT_CTRL, make_tester_present_msg, scale_rot_inertia_per_mass, scale_tire_stiffness_per_mass, structs
+from opendbc.car.common.filter_simple import FirstOrderFilter
+from opendbc.car.lateral import apply_driver_steer_torque_limits, apply_steer_angle_limits_vm, common_fault_avoidance, get_max_angle_delta_vm
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.subaru import subarucan
-from opendbc.car.subaru.values import DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags
+from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags
+from opendbc.car.vehicle_model import VehicleModel
 
 from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarController
 
@@ -12,6 +15,17 @@ from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarController
 # involves the total steering angle change rather than rate, but these limits work well for now
 MAX_STEER_RATE = 25  # deg/s
 MAX_STEER_RATE_FRAMES = 7  # tx control frames needed before torque can be cut
+
+
+def wrx_angle_limit_model() -> VehicleModel:
+  # The donor limits commands against the 2025 Crosstrek's tighter geometry.
+  # Its wheelbase, steer ratio and default center/stiffness factors are independent of WRX tuning.
+  wheelbase = 2.67
+  center_to_front = wheelbase * 0.5
+  front, rear = scale_tire_stiffness_per_mass(wheelbase, center_to_front, 1.0)
+  return VehicleModel(structs.CarParams(wheelbase=wheelbase, centerToFront=center_to_front, steerRatio=13.0,
+                                        rotationalInertiaPerMass=scale_rot_inertia_per_mass(wheelbase),
+                                        tireStiffnessFrontPerMass=front, tireStiffnessRearPerMass=rear))
 
 
 class CarController(CarControllerBase, SnGCarController):
@@ -26,7 +40,73 @@ class CarController(CarControllerBase, SnGCarController):
     self.p = CarControllerParams(CP)
     self.packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
 
+    if CP.carFingerprint == CAR.SUBARU_WRX_2026 and CP.transmissionType == structs.CarParams.TransmissionType.manual:
+      self.angle_model = wrx_angle_limit_model()
+      self.angle_filter = FirstOrderFilter(0.0, 0.3, DT_CTRL)
+      self.apply_angle_last = 0.0
+      self.angle_active = False
+      self.angle_disengage_pending = False
+
+  def _update_wrx_angle(self, CC, CS):
+    # A partial firmware match can select this family. Only the recorded manual
+    # configuration has a controller for offline tests; all WRXs remain dashcam-only.
+    output = structs.CarControl.Actuators()
+    if self.CP.transmissionType != structs.CarParams.TransmissionType.manual:
+      return output, []
+
+    measured = CS.out.steeringAngleDeg
+    speed = CS.out.vEgo
+    if not math.isfinite(measured):
+      self.angle_disengage_pending = self.angle_active
+      self.frame += 1
+      return output, []
+
+    target = CC.actuators.steeringAngleDeg
+    max_angle = self.p.ANGLE_LIMITS.STEER_ANGLE_MAX
+    active = (CC.latActive and not (CS.out.steerFaultTemporary or CS.out.steerFaultPermanent or CS.out.standstill)
+              and math.isfinite(target) and math.isfinite(speed) and speed >= 0 and abs(measured) <= max_angle)
+    # The control loop runs twice per steering transmission. Complete an
+    # observed disengagement on the wire before starting another active request.
+    if self.angle_active and not active:
+      self.angle_disengage_pending = True
+    active = active and not self.angle_disengage_pending
+    if not active or not self.angle_active:
+      self.angle_filter.x = measured
+    if active:
+      self.angle_filter.update_alpha(float(np.interp(speed, [5.0, 10.0, 20.0], [0.3, 0.1, 0.0])))
+      self.angle_filter.update(target)
+
+    can_sends = []
+    if self.frame % self.p.STEER_STEP == 0:
+      angle = float(np.clip(measured, -max_angle, max_angle))
+      if active:
+        # A fresh activation starts from the physical angle. An inactive frame
+        # can only encode a clipped measurement and cannot establish a handoff.
+        previous = self.apply_angle_last if self.angle_active else measured
+        limited = apply_steer_angle_limits_vm(self.angle_filter.x, previous, speed, measured, True, self.p, self.angle_model)
+        # When speed rises or engagement starts in a tight turn, the angle bound
+        # may shrink more than the permitted step. Wait for a feasible handoff.
+        max_delta = min(get_max_angle_delta_vm(max(speed, 1.0), self.angle_model, self.p), self.p.ANGLE_LIMITS.MAX_ANGLE_RATE)
+        # Both the measured wheel and the previous transmitted angle matter
+        # when re-engaging after a clipped or rapidly changing inactive angle.
+        active = max(abs(limited - previous), abs(limited - self.apply_angle_last)) <= max_delta + 1e-9
+        if active:
+          angle = limited
+      if not active:
+        self.angle_filter.x = measured
+      self.angle_active = active
+      self.angle_disengage_pending = False
+      self.apply_angle_last = angle
+      can_sends.append(subarucan.create_steering_control_angle(self.packer, angle, active))
+
+    output.steeringAngleDeg = self.apply_angle_last
+    self.frame += 1
+    return output, can_sends
+
   def update(self, CC, CC_SP, CS, now_nanos):
+    if self.CP.carFingerprint == CAR.SUBARU_WRX_2026:
+      return self._update_wrx_angle(CC, CS)
+
     actuators = CC.actuators
     hud_control = CC.hudControl
     pcm_cancel_cmd = CC.cruiseControl.cancel
