@@ -237,6 +237,34 @@ void set_angle_meas(int min, int max){
   SAFETY_SET(angle_meas.max, max);
 }
 
+// Numerical fixture only. No device safety mode calls these functions. The
+// caller supplies already-decoded feedback; this does not validate an RX path.
+void wrx_test_angle_feedback(int speed_mmps, int measured_centideg) {
+  SAFETY_RUN(update_sample(&safety.vehicle_speed, speed_mmps));
+  SAFETY_RUN(update_sample(&safety.angle_meas, measured_centideg));
+}
+
+bool wrx_test_angle_allowed(int desired_centideg, bool active) {
+  // Reference shared by the donor's Subaru angle controller and C checker.
+  const AngleSteeringParams reference = {
+    .slip_factor = -0.0006281955319491566f,
+    .steer_ratio = 13.0f,
+    .wheelbase = 2.67f,
+  };
+  const AngleSteeringLimits limits = {.max_angle = 19000, .angle_deg_to_can = 100.0f, .frequency = 50U};
+  // In the generic checker max_angle bounds inactive tracking. Apply the
+  // WRX active envelope and strict 5 mph floor separately in this fixture.
+  if (active && ((vehicle_speed_ms(safety.vehicle_speed.min) <= (5.0f * 0.44704f)) ||
+                 (desired_centideg < -limits.max_angle) || (desired_centideg > limits.max_angle))) {
+    SAFETY_RUN((void)steer_angle_cmd_common_checks(true, desired_centideg, active, limits.max_angle));
+    return false;
+  }
+  safety_ts = microsecond_timer_get();
+  bool violation = false;
+  SAFETY_RUN(violation |= steer_angle_cmd_checks_vm(desired_centideg, active, limits, reference));
+  return !violation;
+}
+
 int get_angle_meas_min(void){
   return safety.angle_meas.min;
 }
