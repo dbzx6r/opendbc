@@ -3,6 +3,7 @@ import unittest
 
 from opendbc.can import CANPacker, CANParser
 from opendbc.car import Bus, DT_CTRL, gen_empty_fingerprint, structs
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.lateral import MAX_LATERAL_ACCEL, MAX_LATERAL_JERK
 from opendbc.car.subaru.carcontroller import wrx_angle_limit_model
@@ -56,6 +57,7 @@ class TestSubaruWrxManual(unittest.TestCase):
       CarInterface.get_params_sp(cp, self.car, fingerprint, self.fw, alpha_long=True, is_release_sp=release, docs=False)
       assert cp.dashcamOnly
       assert cp.transmissionType == structs.CarParams.TransmissionType.manual
+      self.assertAlmostEqual(cp.minSteerSpeed, 5.0 * CV.MPH_TO_MS, places=6)
       assert not cp.autoResumeSng
       assert not cp.alphaLongitudinalAvailable
       assert not cp.openpilotLongitudinalControl
@@ -98,7 +100,7 @@ class TestSubaruWrxManual(unittest.TestCase):
 
   def test_angle_command_tracking(self):
     ci = self.make_wrx_interface(self.fw)
-    ci.CS.out = structs.CarState(vEgo=12.0, steeringAngleDeg=2.0)
+    ci.CS.out = structs.CarState(vEgo=12.0, vEgoRaw=12.0, steeringAngleDeg=2.0)
     cc = structs.CarControl()
     cc.actuators.torque = 1.0
     parser = CANParser(DBC[self.car][Bus.pt], [("ES_LKAS_ANGLE", 50)], CanBus.main)
@@ -130,12 +132,12 @@ class TestSubaruWrxManual(unittest.TestCase):
     self.assertAlmostEqual(reference.l, 2.67, places=6)
     self.assertAlmostEqual(reference.sR, 13.0)
     self.assertAlmostEqual(calc_slip_factor(reference), -0.0006281955319491566, places=9)
-    for speed in (1.0, 10.0, 25.0, 40.0):
+    for speed in (3.0, 10.0, 25.0, 40.0):
       for sign in (-1, 1):
         with self.subTest(speed=speed, sign=sign):
           ci = self.make_wrx_interface(self.fw)
           wrx = VehicleModel(ci.CP)
-          ci.CS.out = structs.CarState(vEgo=speed)
+          ci.CS.out = structs.CarState(vEgo=speed, vEgoRaw=speed)
           cc = structs.CarControl(latActive=True)
           cc.actuators.steeringAngleDeg = sign * 400.0
           previous_angle = previous_accel = 0.0
@@ -149,7 +151,7 @@ class TestSubaruWrxManual(unittest.TestCase):
               assert abs(accel - previous_accel) / (2 * DT_CTRL) <= MAX_LATERAL_JERK + 0.001
               previous_angle, previous_accel = angle, accel
           assert previous_angle * sign > 0
-          if speed == 1.0:
+          if speed == 3.0:
             self.assertAlmostEqual(previous_angle, sign * 190.0)
 
   def test_infeasible_angle_handoff(self):
@@ -157,7 +159,7 @@ class TestSubaruWrxManual(unittest.TestCase):
     cc = structs.CarControl(latActive=True).as_reader()
     parser = CANParser(DBC[self.car][Bus.pt], [("ES_LKAS_ANGLE", 50)], CanBus.main)
     for frame, (measured, expected_request) in enumerate(((80, False), (80, False), (80, False), (0, False), (0, False), (0, False), (0, True))):
-      ci.CS.out = structs.CarState(vEgo=30.0, steeringAngleDeg=measured)
+      ci.CS.out = structs.CarState(vEgo=30.0, vEgoRaw=30.0, steeringAngleDeg=measured)
       nanos = (frame + 1) * 10_000_000
       _, sends = ci.apply(cc, structs.CarControlSP(), nanos)
       if sends:
@@ -176,7 +178,7 @@ class TestSubaruWrxManual(unittest.TestCase):
           for frame, absolute_angle in enumerate([0.0] + [300.0] * 11 + [15.0] * 3):
             cc.latActive = not (1 <= frame < 1 + inactive_ticks)
             measured = sign * absolute_angle
-            ci.CS.out = structs.CarState(vEgo=2.0, steeringAngleDeg=measured)
+            ci.CS.out = structs.CarState(vEgo=3.0, vEgoRaw=3.0, steeringAngleDeg=measured)
             nanos = (frame + 1) * 10_000_000
             _, sends = ci.apply(cc.as_reader(), structs.CarControlSP(), nanos)
             if sends:
@@ -189,32 +191,57 @@ class TestSubaruWrxManual(unittest.TestCase):
                 assert abs(signals["LKAS_Output"] - measured) <= 5.01
 
   def test_disengage_between_steering_transmissions(self):
-    for invalid_feedback in (False, True):
-      with self.subTest(invalid_feedback=invalid_feedback):
+    for interruption in ("latActive", "steeringAngleDeg", "vEgo", "vEgoRaw"):
+      with self.subTest(interruption=interruption):
         ci = self.make_wrx_interface(self.fw)
         cc = structs.CarControl()
         parser = CANParser(DBC[self.car][Bus.pt], [("ES_LKAS_ANGLE", 50)], CanBus.main)
         # The driver turns the wheel after the first active transmission. A one-tick
-        # disable or missing measurement must reach the bus before a new handoff.
+        # disable, sensor loss or speed drop must reach the bus before a new handoff.
         for frame, measured in enumerate((0.0, 0.0, 30.0, 30.0, 30.0)):
-          cc.latActive = invalid_feedback or frame != 1
-          if invalid_feedback and frame == 1:
-            measured = float("nan")
-          ci.CS.out = structs.CarState(vEgo=2.0, steeringAngleDeg=measured)
-          cc.actuators.steeringAngleDeg = measured if math.isfinite(measured) else 0.0
+          cc.latActive = not (interruption == "latActive" and frame == 1)
+          ci.CS.out = structs.CarState(vEgo=3.0, vEgoRaw=3.0, steeringAngleDeg=measured)
+          if frame == 1 and interruption != "latActive":
+            value = float("nan") if interruption == "steeringAngleDeg" else ci.CP.minSteerSpeed - 0.01
+            setattr(ci.CS.out, interruption, value)
+          cc.actuators.steeringAngleDeg = measured
           nanos = (frame + 1) * 10_000_000
           _, sends = ci.apply(cc.as_reader(), structs.CarControlSP(), nanos)
           if frame % 2 == 0:
             parser.update([(nanos, sends)])
             assert bool(parser.vl["ES_LKAS_ANGLE"]["LKAS_Request"]) == (frame != 2)
             self.assertAlmostEqual(parser.vl["ES_LKAS_ANGLE"]["LKAS_Output"], measured)
+          else:
+            assert sends == []
+
+  def test_min_steer_speed(self):
+    for filtered_offset in (-0.01, 0.0, 0.01):
+      for raw_offset in (-0.01, 0.0, 0.01):
+        with self.subTest(filtered_offset=filtered_offset, raw_offset=raw_offset):
+          ci = self.make_wrx_interface(self.fw)
+          minimum = ci.CP.minSteerSpeed
+          ci.CS.out = structs.CarState(vEgo=minimum + filtered_offset, vEgoRaw=minimum + raw_offset, steeringAngleDeg=-2.0)
+          cc = structs.CarControl(latActive=True)
+          cc.actuators.steeringAngleDeg = 2.0
+          _, sends = ci.apply(cc.as_reader(), structs.CarControlSP(), 10_000_000)
+          (command,) = sends
+          parser = CANParser(DBC[self.car][Bus.pt], [("ES_LKAS_ANGLE", 50)], CanBus.main)
+          assert command[0] == parser.dbc.name_to_msg["ES_LKAS_ANGLE"].address
+          parser.update([(10_000_000, sends)])
+          signals = parser.vl["ES_LKAS_ANGLE"]
+          allowed = filtered_offset > 0 and raw_offset > 0
+          assert bool(signals["LKAS_Request"]) == allowed
+          if allowed:
+            assert signals["LKAS_Output"] > ci.CS.out.steeringAngleDeg
+          else:
+            self.assertAlmostEqual(signals["LKAS_Output"], ci.CS.out.steeringAngleDeg)
 
   def test_invalid_inputs_and_steering_faults(self):
-    for field in ("vEgo", "steeringAngleDeg", "target"):
+    for field in ("vEgo", "vEgoRaw", "steeringAngleDeg", "target"):
       for value in (float("nan"), float("inf"), float("-inf")):
         with self.subTest(field=field, value=value):
           ci = self.make_wrx_interface(self.fw)
-          ci.CS.out = structs.CarState(vEgo=10, steeringAngleDeg=2)
+          ci.CS.out = structs.CarState(vEgo=10, vEgoRaw=10, steeringAngleDeg=2)
           cc = structs.CarControl(latActive=True)
           if field == "target":
             cc.actuators.steeringAngleDeg = value
@@ -232,7 +259,7 @@ class TestSubaruWrxManual(unittest.TestCase):
     for field in ("standstill", "steerFaultTemporary", "steerFaultPermanent"):
       with self.subTest(field=field):
         ci = self.make_wrx_interface(self.fw)
-        ci.CS.out = structs.CarState(vEgo=10, steeringAngleDeg=2, **{field: True})
+        ci.CS.out = structs.CarState(vEgo=10, vEgoRaw=10, steeringAngleDeg=2, **{field: True})
         cc = structs.CarControl(latActive=True)
         _, sends = ci.apply(cc.as_reader(), structs.CarControlSP(), 10_000_000)
         parser = CANParser(DBC[self.car][Bus.pt], [("ES_LKAS_ANGLE", 50)], CanBus.main)

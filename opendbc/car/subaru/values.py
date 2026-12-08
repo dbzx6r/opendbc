@@ -1,13 +1,21 @@
+import math
 from dataclasses import dataclass, field
 from enum import Enum, IntFlag
 
 from opendbc.car import Bus, CarSpecs, DbcDict, PlatformConfig, Platforms, uds
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.lateral import AngleSteeringLimitsVM
-from opendbc.car.structs import CarParams
+from opendbc.car.structs import CarParams, CarState
 from opendbc.car.docs_definitions import CarFootnote, CarHarness, CarDocs, CarParts, Column
 from opendbc.car.fw_query_definitions import FwQueryConfig, Request, StdQueries, p16
 
 Ecu = CarParams.Ecu
+
+
+def wrx_above_min_steer_speed(CP: CarParams, CS: CarState) -> bool:
+  # Inhibit on a raw wheel-speed drop even while the filtered estimate is catching up.
+  return (math.isfinite(CS.vEgo) and CS.vEgo > CP.minSteerSpeed and
+          math.isfinite(CS.vEgoRaw) and CS.vEgoRaw > CP.minSteerSpeed)
 
 
 class CarControllerParams:
@@ -216,7 +224,7 @@ class CAR(Platforms):
   )
   SUBARU_WRX_2026 = SubaruGen2PlatformConfig(
     [SubaruCarDocs("Subaru WRX tS 2026", "EyeSight Driver Assistance (6-speed manual)", car_parts=CarParts.common([CarHarness.subaru_d]))],
-    CarSpecs(wheelbase=2.675, steerRatio=13.5),
+    CarSpecs(wheelbase=2.675, steerRatio=13.5, minSteerSpeed=5 * CV.MPH_TO_MS),
     flags=SubaruFlags.LKAS_ANGLE,
   )
 

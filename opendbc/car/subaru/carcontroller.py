@@ -6,7 +6,7 @@ from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.lateral import apply_driver_steer_torque_limits, apply_steer_angle_limits_vm, common_fault_avoidance, get_max_angle_delta_vm
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.subaru import subarucan
-from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags
+from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags, wrx_above_min_steer_speed
 from opendbc.car.vehicle_model import VehicleModel
 
 from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarController
@@ -64,7 +64,7 @@ class CarController(CarControllerBase, SnGCarController):
     target = CC.actuators.steeringAngleDeg
     max_angle = self.p.ANGLE_LIMITS.STEER_ANGLE_MAX
     active = (CC.latActive and not (CS.out.steerFaultTemporary or CS.out.steerFaultPermanent or CS.out.standstill)
-              and math.isfinite(target) and math.isfinite(speed) and speed >= 0 and abs(measured) <= max_angle)
+              and wrx_above_min_steer_speed(self.CP, CS.out) and math.isfinite(target) and abs(measured) <= max_angle)
     # The control loop runs twice per steering transmission. Complete an
     # observed disengagement on the wire before starting another active request.
     if self.angle_active and not active:
