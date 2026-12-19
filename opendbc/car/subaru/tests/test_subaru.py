@@ -32,6 +32,7 @@ class TestSubaruFingerprint(unittest.TestCase):
     donor = [structs.CarParams.CarFw(brand="subaru", ecu=kind, address=addr, fwVersion=versions[0])
              for (kind, addr, _), versions in FW_VERSIONS[CAR.SUBARU_WRX_2026].items()]
     assert match_fw_to_car(donor, "", log=False) == (True, {CAR.SUBARU_WRX_2026})
+    assert match_fw_to_car([fw for fw in donor if fw.ecu != ecu.engine], "", log=False) == (True, {CAR.SUBARU_WRX_2026})
     mixed = [firmware[0], *(fw for fw in donor if fw.ecu != ecu.fwdCamera)]
     assert not match_fw_to_car(mixed, "", allow_fuzzy=False, log=False)[1]
 
@@ -46,12 +47,26 @@ class TestSubaruFingerprint(unittest.TestCase):
     cp = CarInterface.get_params(platform, fp, firmware, alpha_long=False, is_release=False, docs=False)
     assert cp.transmissionType == structs.CarParams.TransmissionType.manual
     assert not cp.dashcamOnly
-    for other in (firmware[:-1], firmware + donor, firmware + [structs.CarParams.CarFw(brand="subaru", ecu=ecu.transmission)]):
+    # Reproduce a 2024 startup with camera, logging-only camera response and ABS.
+    no_engine = [fw for fw in firmware if fw.ecu != ecu.engine]
+    assert match_fw_to_car(no_engine, "", log=False) == (True, {platform})
+    for release in (False, True):
+      matched = CarInterface.get_params(platform, fp, no_engine, alpha_long=False, is_release=release, docs=False)
+      assert matched.transmissionType == structs.CarParams.TransmissionType.manual
+      assert matched.dashcamOnly == release
+
+    wrong_engine = [fw for fw in donor if fw.ecu == ecu.engine]
+    for other in (no_engine[1:], no_engine[:-1], no_engine + wrong_engine):
+      assert platform not in match_fw_to_car(other, "", allow_fuzzy=False, log=False)[1]
+      assert CarInterface.get_params(platform, fp, other, alpha_long=False, is_release=False, docs=False).dashcamOnly
+    tcm = structs.CarParams.CarFw(brand="subaru", ecu=ecu.transmission)
+    for other in (firmware + donor, firmware + [tcm], no_engine + [tcm]):
       assert CarInterface.get_params(platform, fp, other, alpha_long=False, is_release=False, docs=False).dashcamOnly
     fp[CanBus.alt][0x48] = 8
-    conflicting = CarInterface.get_params(platform, fp, firmware, alpha_long=False, is_release=False, docs=False)
-    assert conflicting.transmissionType == structs.CarParams.TransmissionType.unknown
-    assert conflicting.dashcamOnly
+    for versions in (firmware, no_engine):
+      conflicting = CarInterface.get_params(platform, fp, versions, alpha_long=False, is_release=False, docs=False)
+      assert conflicting.transmissionType == structs.CarParams.TransmissionType.unknown
+      assert conflicting.dashcamOnly
 
     ci = CarInterface(cp)
     ci.update([])

@@ -295,8 +295,8 @@ FW_QUERY_CONFIG = FwQueryConfig(
   # We don't get the EPS from non-OBD queries on GEN2 cars. Note that we still attempt to match when it exists
   non_essential_ecus={
     Ecu.eps: [c for c in CAR if c.config.flags & SubaruFlags.GLOBAL_GEN2],
-    # The WRX engine ECU doesn't always respond on the bus 1 query
-    Ecu.engine: [CAR.SUBARU_WRX_2026],
+    # The bus 1 engine query can time out on either manual WRX. A reply must still match.
+    Ecu.engine: [CAR.SUBARU_WRX_2024, CAR.SUBARU_WRX_2026],
   }
 )
 
