@@ -1,6 +1,6 @@
 import numpy as np
 from opendbc.can import CANPacker
-from opendbc.car import Bus, DT_CTRL, make_tester_present_msg, rate_limit
+from opendbc.car import Bus, DT_CTRL, make_tester_present_msg, rate_limit, structs
 from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.lateral import (apply_driver_steer_torque_limits, apply_steer_angle_limits_vm,
                                common_fault_avoidance, get_max_angle_delta_vm)
@@ -53,9 +53,16 @@ class CarController(CarControllerBase):
     can_sends = []
 
     # *** steering ***
+    lat_active = CC.latActive
+    if self.CP.carFingerprint == CAR.SUBARU_WRX_2024:
+      # Stop requests on the first steering frame even if controls still
+      # carries latActive from the previous cycle.
+      lat_active = (lat_active and not self.CP.dashcamOnly and CS.out.gearShifter == structs.CarState.GearShifter.drive and
+                    CS.out.cruiseState.enabled and CS.out.cruiseState.available and not CS.out.carNotReady and not CS.out.brakePressed and
+                    not CS.out.blockPcmEnable and CS.out.canValid and not CS.out.canTimeout and not pcm_cancel_cmd)
     if self.CP.flags & SubaruFlags.LKAS_ANGLE:
       # Filter at the control-loop rate, including frames without a steering CAN message.
-      if CC.latActive:
+      if lat_active:
         self.angle_filter.update_alpha(float(np.interp(CS.out.vEgo, [5.0, 10.0, 20.0], [0.3, 0.1, 0.0])))
         self.angle_filter.update(actuators.steeringAngleDeg)
       else:
@@ -66,13 +73,13 @@ class CarController(CarControllerBase):
         apply_angle = self.angle_filter.x
         # Use filtered speed to smooth changes in the dynamic angle limit.
         apply_angle = apply_steer_angle_limits_vm(apply_angle, self.apply_angle_last, CS.out.vEgo,
-                                                 CS.out.steeringAngleDeg, CC.latActive, self.p, self.VM)
-        if CC.latActive:
+                                                 CS.out.steeringAngleDeg, lat_active, self.p, self.VM)
+        if lat_active:
           # Preserve the jerk limit when the previous angle is outside the acceleration bound.
           max_delta = min(get_max_angle_delta_vm(max(CS.out.vEgo, 1), self.VM, self.p), self.p.ANGLE_LIMITS.MAX_ANGLE_RATE)
           apply_angle = rate_limit(apply_angle, self.apply_angle_last, -max_delta, max_delta)
         self.apply_angle_last = apply_angle
-        can_sends.append(subarucan.create_steering_control_angle(self.packer, self.apply_angle_last, CC.latActive))
+        can_sends.append(subarucan.create_steering_control_angle(self.packer, self.apply_angle_last, lat_active))
       else:
         apply_torque = int(round(actuators.torque * self.p.STEER_MAX))
 

@@ -1,4 +1,6 @@
-from opendbc.car import get_safety_config, structs, uds
+from opendbc.car import Bus, get_safety_config, structs, uds
+from opendbc.car.can_definitions import CanData
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.fw_versions import build_fw_dict, match_fw_to_car
 from opendbc.car.interfaces import CarInterfaceBase
@@ -12,6 +14,10 @@ class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
 
+  def __init__(self, CP):
+    super().__init__(CP)
+    self.wrx_acc_armed = False
+
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate: CAR, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
     ret.brand = "subaru"
@@ -22,7 +28,7 @@ class CarInterface(CarInterfaceBase):
     # - proper panda safety setup (use the correct cruise_activated bit, throttle from Throttle_Hybrid, etc)
     ret.dashcamOnly = bool(ret.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.HYBRID))
     if ret.flags & SubaruFlags.LKAS_ANGLE:
-      ret.dashcamOnly = is_release or candidate not in (CAR.SUBARU_CROSSTREK_2025, CAR.SUBARU_WRX_2026)
+      ret.dashcamOnly = is_release or candidate not in (CAR.SUBARU_CROSSTREK_2025, CAR.SUBARU_WRX_2024, CAR.SUBARU_WRX_2026)
     if candidate in (CAR.SUBARU_WRX_2024, CAR.SUBARU_WRX_2026):
       # A partial match or evidence of a CVT cannot identify a recorded manual.
       tcm_present = any(fw.brand == "subaru" and fw.ecu == structs.CarParams.Ecu.transmission for fw in car_fw)
@@ -118,6 +124,38 @@ class CarInterface(CarInterfaceBase):
     if ret.openpilotLongitudinalControl:
       ret.safetyConfigs[0].safetyParam |= SubaruSafetyFlags.LONG.value
 
+    return ret
+
+  def update(self, can_packets: list[tuple[int, list[CanData]]]) -> structs.CarState:
+    prev = self.CS.out
+    ret = super().update(can_packets)
+    if self.CP.carFingerprint == CAR.SUBARU_WRX_2024 and self.CP.transmissionType == structs.CarParams.TransmissionType.manual:
+      # EyeSight requires a forward gear to set ACC on the 6MT. It can stay active
+      # through a shift, so withdraw the drive assumption until a new engagement.
+      # See the 2024 WRX Getting Started Guide, p. 104.
+      gear = structs.CarState.GearShifter
+      continuing = prev.cruiseState.enabled and prev.gearShifter == gear.drive
+      threshold = (16 if continuing else 20) * CV.MPH_TO_MS
+      # These inputs arrive every 10-100 ms. Bound their age even while the
+      # parser is still learning message rates after the firmware query.
+      alt = self.can_parsers[Bus.alt].ts_nanos
+      oldest = min(alt["ES_Status"]["Cruise_Activated"], alt["Cruise_Status"]["Clutch_Depressed"],
+                   alt["ES_Distance"]["Cruise_Fault"], self.can_parsers[Bus.cam].ts_nanos["ES_DashStatus"]["Cruise_On"],
+                   alt["Brake_Status"]["Brake"], alt["Wheel_Speeds"]["FL"], self.can_parsers[Bus.pt].ts_nanos["Throttle"]["Neutral"])
+      fresh = bool(can_packets and oldest and 0 <= can_packets[-1][0] - oldest <= 150_000_000)
+      valid = ret.canValid and not ret.canTimeout and fresh
+      ready = (valid and ret.cruiseState.available and not ret.cruiseState.nonAdaptive and
+               not ret.accFaulted and not ret.brakePressed and not ret.carNotReady and ret.gearShifter != gear.neutral and
+               min(ret.vEgoRaw, ret.vEgo) >= threshold)
+      # Require a valid inactive sample before accepting a rising edge. Never
+      # infer direction from wheel speed or the cruise main switch alone.
+      if not ret.cruiseState.enabled:
+        self.wrx_acc_armed = valid
+      else:
+        if ready and (continuing or self.wrx_acc_armed):
+          ret.gearShifter = gear.drive
+        self.wrx_acc_armed = False
+        ret.blockPcmEnable = ret.gearShifter != gear.drive
     return ret
 
   @staticmethod

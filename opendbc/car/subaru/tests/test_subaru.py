@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from opendbc.can import CANPacker
+from opendbc.can import CANPacker, CANParser
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.lateral import MAX_LATERAL_ACCEL
@@ -39,11 +39,15 @@ class TestSubaruFingerprint(unittest.TestCase):
     for release in (False, True):
       donor_cp = CarInterface.get_params(CAR.SUBARU_WRX_2026, fp, donor, alpha_long=False, is_release=release, docs=False)
       assert donor_cp.dashcamOnly == release
+      wrx_cp = CarInterface.get_params(platform, fp, firmware, alpha_long=False, is_release=release, docs=False)
+      assert wrx_cp.dashcamOnly == release
     mixed_cp = CarInterface.get_params(CAR.SUBARU_WRX_2026, fp, mixed, alpha_long=False, is_release=False, docs=False)
     assert mixed_cp.dashcamOnly
     cp = CarInterface.get_params(platform, fp, firmware, alpha_long=False, is_release=False, docs=False)
     assert cp.transmissionType == structs.CarParams.TransmissionType.manual
-    assert cp.dashcamOnly
+    assert not cp.dashcamOnly
+    for other in (firmware[:-1], firmware + donor, firmware + [structs.CarParams.CarFw(brand="subaru", ecu=ecu.transmission)]):
+      assert CarInterface.get_params(platform, fp, other, alpha_long=False, is_release=False, docs=False).dashcamOnly
     fp[CanBus.alt][0x48] = 8
     conflicting = CarInterface.get_params(platform, fp, firmware, alpha_long=False, is_release=False, docs=False)
     assert conflicting.transmissionType == structs.CarParams.TransmissionType.unknown
@@ -69,6 +73,61 @@ class TestSubaruFingerprint(unittest.TestCase):
         assert cs.leftBlinker
       if i == 2:
         assert cs.rightBlinker
+
+  def test_wrx_2024_eyesight_engagement(self):
+    platform = CAR.SUBARU_WRX_2024
+    fw = [structs.CarParams.CarFw(brand="subaru", ecu=kind, address=addr, fwVersion=versions[0])
+          for (kind, addr, _), versions in FW_VERSIONS[platform].items()]
+    cp = CarInterface.get_params(platform, gen_empty_fingerprint(), fw, alpha_long=False, is_release=False, docs=False)
+    ci = CarInterface(cp)
+    ci.update([])
+    dbc = DBC[platform][Bus.pt]
+    packer = CANPacker(dbc)
+    output = CANParser(dbc, [("ES_LKAS_ANGLE", 50)], CanBus.main)
+    cc = structs.CarControl(enabled=True, latActive=True)
+    cc.actuators.steeringAngleDeg = 1
+    now = 0
+
+    def check(active, expect, *, speed=72, main=True, clutch=False, neutral=False, brake=False, fault=False, missing=None):
+      nonlocal now
+      now += 50_000_000
+      values = {
+        "ES_Status": {"Cruise_Activated": active},
+        "ES_Brake": {"Cruise_Activated": True},  # must not authorize steering
+        "ES_DashStatus": {"Cruise_On": main},
+        "Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), speed),
+        "Cruise_Status": {"Clutch_Depressed": clutch},
+        "Throttle": {"Neutral": neutral},
+        "Brake_Status": {"Brake": brake},
+        "ES_Distance": {"Cruise_Fault": fault},
+      }
+      msgs = [packer.make_can_msg(state.name, parser.bus, values.get(state.name, {}))
+              for parser in ci.can_parsers.values() for state in parser.message_states.values() if state.name != missing]
+      cs = ci.update([(now, msgs)])
+      assert cs.cruiseState.enabled == active
+      assert (cs.gearShifter == structs.CarState.GearShifter.drive) == expect
+      assert cs.blockPcmEnable == (active and not expect)
+      # Force a stale latActive command even after an inhibit and inspect the wire request.
+      _, sends = ci.apply(cc.as_reader(), now)
+      ci.apply(cc.as_reader(), now + 10_000_000)
+      output.update([(now, sends)])
+      assert output.vl_all["ES_LKAS_ANGLE"]["LKAS_Request"] == [int(expect)]
+
+    check(True, False)  # started with cruise already active
+    for reason in ({"clutch": True}, {"neutral": True}, {"brake": True}, {"fault": True}, {"main": False}, {"speed": 20}):
+      check(False, False)
+      check(True, True)
+      check(True, False, **reason)
+      check(True, False)  # no automatic re-entry
+    check(False, False)
+    check(True, False, speed=30)  # below ACC set speed in km/h
+    check(False, False)
+    check(True, True)
+    check(True, True, speed=30)  # still above the ACC cancellation speed
+    for _ in range(3):
+      check(True, True, missing="Cruise_Status")
+    check(True, False, missing="Cruise_Status")
+    check(True, False)
 
   def test_fw_version_format(self):
     for platform, fws_per_ecu in FW_VERSIONS.items():
