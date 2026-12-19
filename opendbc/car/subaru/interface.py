@@ -7,7 +7,7 @@ from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.subaru.carcontroller import CarController
 from opendbc.car.subaru.carstate import CarState
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
-from opendbc.car.subaru.values import CAR, GLOBAL_ES_ADDR, CanBus, SubaruFlags, SubaruSafetyFlags
+from opendbc.car.subaru.values import CAR, GLOBAL_ES_ADDR, CanBus, SubaruFlags, SubaruSafetyFlags, wrx_shift_in_progress
 
 
 class CarInterface(CarInterfaceBase):
@@ -17,6 +17,7 @@ class CarInterface(CarInterfaceBase):
   def __init__(self, CP):
     super().__init__(CP)
     self.wrx_acc_armed = False
+    self.wrx_shift_start = None
 
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate: CAR, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
@@ -127,32 +128,46 @@ class CarInterface(CarInterfaceBase):
     prev = self.CS.out
     ret = super().update(can_packets)
     if self.CP.carFingerprint == CAR.SUBARU_WRX_2024 and self.CP.transmissionType == structs.CarParams.TransmissionType.manual:
-      # EyeSight requires a forward gear to set ACC on the 6MT. It can stay active
-      # through a shift, so withdraw the drive assumption until a new engagement.
-      # See the 2024 WRX Getting Started Guide, p. 104.
       gear = structs.CarState.GearShifter
-      continuing = prev.cruiseState.enabled and prev.gearShifter == gear.drive
+      continuing = prev.cruiseState.enabled and not prev.blockPcmEnable and (prev.gearShifter == gear.drive or wrx_shift_in_progress(prev))
       threshold = (16 if continuing else 20) * CV.MPH_TO_MS
-      # These inputs arrive every 10-100 ms. Bound their age even while the
-      # parser is still learning message rates after the firmware query.
-      alt = self.can_parsers[Bus.alt].ts_nanos
-      oldest = min(alt["ES_Status"]["Cruise_Activated"], alt["Cruise_Status"]["Clutch_Depressed"],
-                   alt["ES_Distance"]["Cruise_Fault"], self.can_parsers[Bus.cam].ts_nanos["ES_DashStatus"]["Cruise_On"],
-                   alt["Brake_Status"]["Brake"], alt["Wheel_Speeds"]["FL"], self.can_parsers[Bus.pt].ts_nanos["Throttle"]["Neutral"])
-      fresh = bool(can_packets and oldest and 0 <= can_packets[-1][0] - oldest <= 150_000_000)
+      # Use ACC as the permission source. The direction fields can remain
+      # latched at rest, so they can only veto an otherwise valid engagement.
+      pt, alt = self.can_parsers[Bus.pt], self.can_parsers[Bus.alt]
+      direction = alt.vl["WRX_Direction"]
+      reverse = bool(pt.vl["BodyInfo"]["WRX_Reverse"])
+      stamps = [alt.ts_nanos["ES_Status"]["Cruise_Activated"], alt.ts_nanos["Cruise_Status"]["Clutch_Depressed"],
+                alt.ts_nanos["ES_Distance"]["Cruise_Fault"], self.can_parsers[Bus.cam].ts_nanos["ES_DashStatus"]["Cruise_On"],
+                alt.ts_nanos["Brake_Status"]["Brake"], alt.ts_nanos["Wheel_Speeds"]["FL"], pt.ts_nanos["Throttle"]["Neutral"],
+                pt.ts_nanos["BodyInfo"]["WRX_Reverse"], alt.ts_nanos["WRX_Direction"]["State_1"]]
+      if self.CP.flags & SubaruFlags.HAS_BSM:
+        stamps.append(pt.ts_nanos["BSD_RCTA"]["WRX_Reverse"])
+        reverse |= bool(pt.vl["BSD_RCTA"]["WRX_Reverse"])
+      now = can_packets[-1][0] if can_packets else 0
+      fresh = all(t > 0 and 0 <= now - t <= 150_000_000 for t in stamps)
       valid = ret.canValid and not ret.canTimeout and fresh
-      ready = (valid and ret.cruiseState.available and not ret.cruiseState.nonAdaptive and
-               not ret.accFaulted and not ret.brakePressed and not ret.carNotReady and ret.gearShifter != gear.neutral and
-               min(ret.vEgoRaw, ret.vEgo) >= threshold)
-      # Require a valid inactive sample before accepting a rising edge. Never
-      # infer direction from wheel speed or the cruise main switch alone.
+      if reverse:
+        ret.gearShifter = gear.reverse
+      forward = not reverse and all(direction[f"State_{i}"] == 1 for i in range(1, 5))
+
+      # The recorded shift lasted 1.65 s, including 150 ms in neutral. Only
+      # continue an existing engagement. Never enter on a depressed clutch.
+      if not continuing or not ret.carNotReady:
+        self.wrx_shift_start = None
+      elif self.wrx_shift_start is None:
+        self.wrx_shift_start = now
+      shifting = self.wrx_shift_start is not None and 0 <= now - self.wrx_shift_start < 3_000_000_000
+      in_gear = not ret.carNotReady and ret.gearShifter != gear.neutral
+      ready = (valid and forward and ret.cruiseState.available and not ret.cruiseState.nonAdaptive and
+               not ret.accFaulted and not ret.steerFaultPermanent and not ret.steerFaultTemporary and not ret.brakePressed and
+               (in_gear or shifting) and min(ret.vEgoRaw, ret.vEgo) >= threshold)
       if not ret.cruiseState.enabled:
         self.wrx_acc_armed = valid
       else:
-        if ready and (continuing or self.wrx_acc_armed):
-          ret.gearShifter = gear.drive
+        ret.blockPcmEnable = not (ready and (continuing or self.wrx_acc_armed))
         self.wrx_acc_armed = False
-        ret.blockPcmEnable = ret.gearShifter != gear.drive
+        if not ret.blockPcmEnable and in_gear:
+          ret.gearShifter = gear.drive
     return ret
 
   @staticmethod

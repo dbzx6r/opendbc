@@ -103,10 +103,12 @@ class TestSubaruFingerprint(unittest.TestCase):
     cc.actuators.steeringAngleDeg = 1
     now = 0
 
-    def check(active, expect, *, speed=72, main=True, clutch=False, neutral=False, brake=False, fault=False, missing=None):
+    def check(active, expect, *, speed=72, main=True, clutch=False, neutral=False, brake=False, fault=False, missing=None, direction=1, reverse=False):
       nonlocal now
       now += 50_000_000
       values = {
+        "WRX_Direction": {f"State_{i}": direction for i in range(1, 5)},
+        "BodyInfo": {"WRX_Reverse": reverse},
         "ES_Status": {"Cruise_Activated": active},
         "ES_Brake": {"Cruise_Activated": True},  # must not authorize steering
         "ES_DashStatus": {"Cruise_On": main},
@@ -120,7 +122,10 @@ class TestSubaruFingerprint(unittest.TestCase):
               for parser in ci.can_parsers.values() for state in parser.message_states.values() if state.name != missing]
       cs = ci.update([(now, msgs)])
       assert cs.cruiseState.enabled == active
-      assert (cs.gearShifter == structs.CarState.GearShifter.drive) == expect
+      assert (cs.gearShifter == structs.CarState.GearShifter.drive) == (expect and not clutch)
+      if neutral:
+        assert cs.gearShifter == structs.CarState.GearShifter.neutral
+      assert cs.carNotReady == clutch
       assert cs.blockPcmEnable == (active and not expect)
       # Force a stale latActive command even after an inhibit and inspect the wire request.
       _, sends = ci.apply(cc.as_reader(), now)
@@ -129,7 +134,20 @@ class TestSubaruFingerprint(unittest.TestCase):
       assert output.vl_all["ES_LKAS_ANGLE"]["LKAS_Request"] == [int(expect)]
 
     check(True, False)  # started with cruise already active
-    for reason in ({"clutch": True}, {"neutral": True}, {"brake": True}, {"fault": True}, {"main": False}, {"speed": 20}):
+    check(False, False)
+    check(True, False, clutch=True)
+    check(True, False)
+    check(False, False)
+    check(True, True)
+    for tick in range(33):
+      check(True, True, clutch=True, neutral=8 <= tick < 11)
+    check(True, True)
+    for _ in range(60):
+      check(True, True, clutch=True)
+    check(True, False, clutch=True)
+    check(True, False)
+    for reason in ({"neutral": True}, {"brake": True}, {"fault": True}, {"main": False}, {"speed": 20},
+                   {"clutch": True, "reverse": True}, {"clutch": True, "direction": 3}, {"clutch": True, "direction": 0}):
       check(False, False)
       check(True, True)
       check(True, False, **reason)
@@ -139,10 +157,33 @@ class TestSubaruFingerprint(unittest.TestCase):
     check(False, False)
     check(True, True)
     check(True, True, speed=30)  # still above the ACC cancellation speed
-    for _ in range(3):
-      check(True, True, missing="Cruise_Status")
-    check(True, False, missing="Cruise_Status")
-    check(True, False)
+    for name in ("Cruise_Status", "WRX_Direction", "BodyInfo"):
+      check(False, False)
+      check(True, True)
+      for _ in range(3):
+        check(True, True, missing=name)
+      check(True, False, missing=name)
+      check(True, False)
+
+  def test_wrx_shift_with_cruise_still_active(self):
+    # Reproduce the 625 control ticks after clutch-in at 25 mph. A delayed
+    # disengagement or stale lateral request must not inject ES_Distance.
+    for platform in (CAR.SUBARU_WRX_2024, CAR.SUBARU_WRX_2026):
+      fw = [structs.CarParams.CarFw(brand="subaru", ecu=kind, address=addr, fwVersion=versions[0])
+            for (kind, addr, _), versions in FW_VERSIONS[platform].items()]
+      cp = CarInterface.get_params(platform, gen_empty_fingerprint(), fw, alpha_long=False, is_release=False, docs=False)
+      ci = CarInterface(cp)
+      ci.update([])
+      ci.CS.out = structs.CarState(canValid=True, gearShifter="drive", vEgo=11, vEgoRaw=11)
+      ci.CS.out.cruiseState.enabled = True
+      ci.CS.out.cruiseState.available = True
+      cc = structs.CarControl(latActive=True, enabled=False)
+      cc.cruiseControl.cancel = True
+      for tick in range(625):
+        ci.CS.out.carNotReady = tick < 165
+        _, frames = ci.apply(cc.as_reader(), (tick + 1) * 10_000_000)
+        assert all(bus != CanBus.alt and addr != 0x221 for addr, _, bus in frames)
+        assert all(not (data[1] & 0x10) for addr, data, _ in frames if addr == 0x124)
 
   def test_fw_version_format(self):
     for platform, fws_per_ecu in FW_VERSIONS.items():
@@ -160,6 +201,7 @@ class TestSubaruAngleLimits(unittest.TestCase):
 
   def make_angle_controller(self, speed):
     cp = CarInterface.get_non_essential_params(CAR.SUBARU_WRX_2026)
+    cp.dashcamOnly = False  # bench fixture for the angle limit tests
     ci = CarInterface(cp)
     ci.update([])
     ci.CS.out = structs.CarState(vEgo=speed, vEgoRaw=speed)

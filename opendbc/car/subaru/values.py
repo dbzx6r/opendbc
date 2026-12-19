@@ -3,7 +3,7 @@ from enum import Enum, IntFlag
 
 from opendbc.car import Bus, CarSpecs, DbcDict, PlatformConfig, Platforms, uds
 from opendbc.car.lateral import AngleSteeringLimitsVM
-from opendbc.car.structs import CarParams
+from opendbc.car.structs import CarParams, CarState
 from opendbc.car.docs_definitions import CarFootnote, CarHarness, CarDocs, CarParts, Column
 from opendbc.car.fw_query_definitions import FwQueryConfig, Request, StdQueries, p16
 
@@ -231,6 +231,16 @@ class CAR(Platforms):
     SUBARU_WRX_2026.specs,
     flags=SubaruFlags.LKAS_ANGLE | SubaruFlags.MANUAL,
   )
+
+
+WRX_CARS = {CAR.SUBARU_WRX_2024, CAR.SUBARU_WRX_2026}
+
+
+def wrx_shift_in_progress(cs: CarState) -> bool:
+  # Only for the 2024 interface, which sets blockPcmEnable on expired or
+  # invalid shifts. Keep neutral and clutch observations visible in CarState.
+  return (cs.cruiseState.enabled and not cs.blockPcmEnable and cs.carNotReady and
+          cs.gearShifter in (CarState.GearShifter.neutral, CarState.GearShifter.unknown))
 
 
 SUBARU_VERSION_REQUEST = bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER]) + \

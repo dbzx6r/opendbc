@@ -250,7 +250,8 @@ def get_fw_versions_ordered(can_recv: CanRecvCallable, can_send: CanSendCallable
 
 
 def get_fw_versions(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multiplexing: ObdCallback, query_brand: str | None = None,
-                    extra: dict[str, OfflineFwVersions] | None = None, timeout: float = 0.1, progress: bool = False) -> list[CarParams.CarFw]:
+                    extra: dict[str, OfflineFwVersions] | None = None, timeout: float = 0.1, progress: bool = False,
+                    *, allow_obd_multiplexing: bool = True) -> list[CarParams.CarFw]:
   versions = VERSIONS.copy()
 
   if query_brand is not None:
@@ -289,6 +290,8 @@ def get_fw_versions(can_recv: CanRecvCallable, can_send: CanSendCallable, set_ob
       for brand, config, r in requests:
         # Toggle OBD multiplexing for each request
         if r.bus % 4 == 1:
+          if r.obd_multiplexing and not allow_obd_multiplexing:
+            continue
           set_obd_multiplexing(r.obd_multiplexing)
 
         try:

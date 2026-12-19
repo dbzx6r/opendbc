@@ -6,8 +6,10 @@ from opendbc.car.can_definitions import CanRecvCallable, CanSendCallable
 from opendbc.car.carlog import carlog
 from opendbc.car.structs import CarParams, CarParamsT
 from opendbc.car.fingerprints import eliminate_incompatible_cars, all_legacy_fingerprint_cars
-from opendbc.car.fw_versions import ObdCallback, get_fw_versions_ordered, get_present_ecus, match_fw_to_car
+from opendbc.car.fw_versions import ObdCallback, get_fw_versions, get_fw_versions_ordered, get_present_ecus, match_fw_to_car
 from opendbc.car.mock.values import CAR as MOCK
+from opendbc.car.subaru.values import WRX_CARS
+from opendbc.car.subaru.wrx import has_wrx_bus_layout
 from opendbc.car.values import BRANDS
 from opendbc.car.vin import get_vin, is_valid_vin, VIN_UNKNOWN
 
@@ -89,6 +91,7 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
   ecu_rx_addrs = set()
 
   start_time = time.monotonic()
+  direct_wrx = False
   if not skip_fw_query:
     if cached_params is not None and cached_params.brand != "mock" and len(cached_params.carFw) > 0 and \
        (cached_params.carVin != VIN_UNKNOWN or os.environ.get("REPLAY")) and not disable_fw_cache:
@@ -96,6 +99,15 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
       vin_rx_addr, vin_rx_bus, vin = -1, -1, cached_params.carVin
       car_fw = list(cached_params.carFw)
       cached = True
+    elif os.environ.get("WRX_DIRECT_FW") == "1" and not fixed_fingerprint and has_wrx_bus_layout(can_recv):
+      # Preserve the Gen2 powertrain connection during discovery. The WRX
+      # returned no VIN and all three identifying ECUs answered without OBD.
+      direct_wrx = True
+      cached = False
+      carlog.warning("Querying Subaru firmware directly on the vehicle buses")
+      set_obd_multiplexing(False)
+      vin_rx_addr, vin_rx_bus, vin = -1, -1, VIN_UNKNOWN
+      car_fw = get_fw_versions(can_recv, can_send, set_obd_multiplexing, query_brand="subaru", allow_obd_multiplexing=False)
     else:
       carlog.warning("Getting VIN & FW versions")
       # enable OBD multiplexing for VIN query
@@ -107,7 +119,7 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
       car_fw = get_fw_versions_ordered(can_recv, can_send, set_obd_multiplexing, vin, ecu_rx_addrs)
       cached = False
 
-    exact_fw_match, fw_candidates = match_fw_to_car(car_fw, vin)
+    exact_fw_match, fw_candidates = match_fw_to_car(car_fw, vin, allow_fuzzy=not direct_wrx)
   else:
     vin_rx_addr, vin_rx_bus, vin = -1, -1, VIN_UNKNOWN
     exact_fw_match, fw_candidates, car_fw = True, set(), []
@@ -130,6 +142,12 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
 
   exact_match = True
   source = CarParams.FingerprintSource.can
+
+  # A direct probe narrows the query set, never the evidence needed for a match.
+  # Do not fall back to a legacy CAN match or a different vehicle on partial data.
+  if direct_wrx and (len(fw_candidates) != 1 or not fw_candidates.issubset(WRX_CARS)):
+    car_fingerprint = None
+    fw_candidates = set()
 
   # If FW query returns exactly 1 candidate, use it
   if len(fw_candidates) == 1:

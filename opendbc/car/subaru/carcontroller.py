@@ -6,7 +6,7 @@ from opendbc.car.lateral import (apply_driver_steer_torque_limits, apply_steer_a
                                common_fault_avoidance, get_max_angle_delta_vm)
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.subaru import subarucan
-from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags
+from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags, wrx_shift_in_progress
 from opendbc.car.vehicle_model import VehicleModel
 
 # FIXME: These limits aren't exact. The real limit is more than likely over a larger time period and
@@ -54,10 +54,13 @@ class CarController(CarControllerBase):
     if self.CP.carFingerprint == CAR.SUBARU_WRX_2024:
       # Stop requests on the first steering frame even if controls still
       # carries latActive from the previous cycle.
-      lat_active = (lat_active and not self.CP.dashcamOnly and CS.out.gearShifter == structs.CarState.GearShifter.drive and
-                    CS.out.cruiseState.enabled and CS.out.cruiseState.available and not CS.out.carNotReady and not CS.out.brakePressed and
-                    not CS.out.blockPcmEnable and CS.out.canValid and not CS.out.canTimeout and not pcm_cancel_cmd)
+      forward = CS.out.gearShifter == structs.CarState.GearShifter.drive and not CS.out.carNotReady
+      lat_active = (lat_active and (forward or wrx_shift_in_progress(CS.out)) and
+                    CS.out.cruiseState.enabled and CS.out.cruiseState.available and not CS.out.brakePressed and
+                    not CS.out.accFaulted and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent and
+                    not CS.out.blockPcmEnable and CS.out.canValid and not CS.out.canTimeout)
     if self.CP.flags & SubaruFlags.MANUAL:
+      lat_active = lat_active and not pcm_cancel_cmd and not self.CP.dashcamOnly and not self.CP.passive
       # Filter at the control-loop rate, including frames without a steering CAN message.
       if lat_active:
         self.angle_filter.update_alpha(float(np.interp(CS.out.vEgo, [5.0, 10.0, 20.0], [0.3, 0.1, 0.0])))
@@ -162,7 +165,9 @@ class CarController(CarControllerBase):
                                                         self.CP.openpilotLongitudinalControl, cruise_brake > 0, cruise_throttle))
       else:
         if pcm_cancel_cmd:
-          if not (self.CP.flags & SubaruFlags.HYBRID):
+          # EyeSight owns 0x221 on the manual WRX powertrain bus. Repeating
+          # cancel during a shift caused bus-off while ACC stayed active.
+          if not (self.CP.flags & (SubaruFlags.HYBRID | SubaruFlags.MANUAL)):
             bus = CanBus.alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else CanBus.main
             can_sends.append(subarucan.create_es_distance(self.packer, CS.es_distance_msg["COUNTER"] + 1, CS.es_distance_msg, bus, pcm_cancel_cmd))
 

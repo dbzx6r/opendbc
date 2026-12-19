@@ -165,12 +165,21 @@ BO_ 577 Cruise_Status: 8 XXX
  SG_ Cruise_Activated : 55|1@1+ (1,0) [0|1] "" XXX
 
 BO_ 552 BSD_RCTA: 8 XXX
+ SG_ WRX_Reverse : 16|1@1+ (1,0) [0|1] "" XXX
  SG_ CHECKSUM : 0|8@1+ (1,0) [0|255] "" XXX
  SG_ COUNTER : 8|4@1+ (1,0) [0|15] "" XXX
  SG_ R_ADJACENT : 48|1@1+ (1,0) [0|1] "" XXX
  SG_ L_ADJACENT : 49|1@1+ (1,0) [0|1] "" XXX
  SG_ R_APPROACHING : 58|1@1+ (1,0) [0|1] "" XXX
  SG_ L_APPROACHING : 59|1@1+ (1,0) [0|1] "" XXX
+
+BO_ 557 WRX_Direction: 8 XXX
+ SG_ CHECKSUM : 0|8@1+ (1,0) [0|255] "" XXX
+ SG_ COUNTER : 8|4@1+ (1,0) [0|15] "" XXX
+ SG_ State_1 : 34|2@1+ (1,0) [0|3] "" XXX
+ SG_ State_2 : 42|2@1+ (1,0) [0|3] "" XXX
+ SG_ State_3 : 50|2@1+ (1,0) [0|3] "" XXX
+ SG_ State_4 : 58|2@1+ (1,0) [0|3] "" XXX
 
 BO_ 912 Dashlights: 8 XXX
  SG_ CHECKSUM : 0|8@1+ (1,0) [0|255] "" XXX
@@ -183,6 +192,7 @@ BO_ 912 Dashlights: 8 XXX
  SG_ STOP_START : 54|1@0+ (1,0) [0|1] "" XXX
 
 BO_ 940 BodyInfo: 8 XXX
+ SG_ WRX_Reverse : 52|1@1+ (1,0) [0|1] "" XXX
  SG_ CHECKSUM : 0|8@1+ (1,0) [0|255] "" XXX
  SG_ COUNTER : 8|4@1+ (1,0) [0|15] "" XXX
  SG_ DOOR_OPEN_FL : 32|1@1+ (1,0) [0|1] "" XXX

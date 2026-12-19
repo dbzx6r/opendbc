@@ -194,8 +194,8 @@ static safety_config subaru_init(uint16_t param) {
   };
 
   static const CanMsg SUBARU_LKAS_ANGLE_GEN2_TX_MSGS[] = {
+    // Angle WRXs share the powertrain bus with EyeSight. No ES_Distance injection.
     SUBARU_BASE_TX_MSGS(SUBARU_ALT_BUS, MSG_SUBARU_ES_LKAS_ANGLE)
-    SUBARU_COMMON_TX_MSGS(SUBARU_ALT_BUS)
   };
 
   const uint16_t SUBARU_PARAM_GEN2 = 1;
