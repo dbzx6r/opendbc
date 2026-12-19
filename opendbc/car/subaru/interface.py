@@ -158,7 +158,10 @@ class CarInterface(CarInterfaceBase):
         self.wrx_shift_start = now
       shifting = self.wrx_shift_start is not None and 0 <= now - self.wrx_shift_start < 3_000_000_000
       in_gear = not ret.carNotReady and ret.gearShifter != gear.neutral
-      ready = (valid and forward and ret.cruiseState.available and not ret.cruiseState.nonAdaptive and
+      # EyeSight can announce cancel a full ES_Status sample before ACC
+      # drops. Treat it only as an inhibit, never as an engagement input.
+      cancel = bool(alt.vl["ES_Distance"]["Cruise_Cancel"])
+      ready = (valid and forward and not cancel and ret.cruiseState.available and not ret.cruiseState.nonAdaptive and
                not ret.accFaulted and not ret.steerFaultPermanent and not ret.steerFaultTemporary and not ret.brakePressed and
                (in_gear or shifting) and min(ret.vEgoRaw, ret.vEgo) >= threshold)
       if not ret.cruiseState.enabled:

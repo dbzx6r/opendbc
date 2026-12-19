@@ -103,7 +103,7 @@ class TestSubaruFingerprint(unittest.TestCase):
     cc.actuators.steeringAngleDeg = 1
     now = 0
 
-    def check(active, expect, *, speed=72, main=True, clutch=False, neutral=False, brake=False, fault=False, missing=None, direction=1, reverse=False):
+    def check(active, expect, *, speed=72, main=True, clutch=False, neutral=False, brake=False, fault=False, missing=None, direction=1, reverse=False, cancel=False):
       nonlocal now
       now += 50_000_000
       values = {
@@ -116,7 +116,7 @@ class TestSubaruFingerprint(unittest.TestCase):
         "Cruise_Status": {"Clutch_Depressed": clutch},
         "Throttle": {"Neutral": neutral},
         "Brake_Status": {"Brake": brake},
-        "ES_Distance": {"Cruise_Fault": fault},
+        "ES_Distance": {"Cruise_Fault": fault, "Cruise_Cancel": cancel},
       }
       msgs = [packer.make_can_msg(state.name, parser.bus, values.get(state.name, {}))
               for parser in ci.can_parsers.values() for state in parser.message_states.values() if state.name != missing]
@@ -147,7 +147,7 @@ class TestSubaruFingerprint(unittest.TestCase):
     check(True, False, clutch=True)
     check(True, False)
     for reason in ({"neutral": True}, {"brake": True}, {"fault": True}, {"main": False}, {"speed": 20},
-                   {"clutch": True, "reverse": True}, {"clutch": True, "direction": 3}, {"clutch": True, "direction": 0}):
+                   {"clutch": True, "cancel": True}, {"clutch": True, "reverse": True}, {"clutch": True, "direction": 3}, {"clutch": True, "direction": 0}):
       check(False, False)
       check(True, True)
       check(True, False, **reason)
@@ -200,8 +200,11 @@ class TestSubaruAngleLimits(unittest.TestCase):
     self.vm = VehicleModel(cp)
 
   def make_angle_controller(self, speed):
-    cp = CarInterface.get_non_essential_params(CAR.SUBARU_WRX_2026)
-    cp.dashcamOnly = False  # bench fixture for the angle limit tests
+    platform = CAR.SUBARU_WRX_2026
+    fw = [structs.CarParams.CarFw(brand="subaru", ecu=kind, address=addr, fwVersion=versions[0])
+          for (kind, addr, _), versions in FW_VERSIONS[platform].items()]
+    cp = CarInterface.get_params(platform, gen_empty_fingerprint(), fw, alpha_long=False, is_release=False, docs=False)
+    assert not cp.dashcamOnly
     ci = CarInterface(cp)
     ci.update([])
     ci.CS.out = structs.CarState(vEgo=speed, vEgoRaw=speed)

@@ -4,6 +4,8 @@ import unittest
 
 import numpy as np
 
+from opendbc.car import gen_empty_fingerprint
+from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.lateral import get_max_angle_delta_vm, get_max_angle_vm
 from opendbc.car.subaru.carcontroller import get_safety_CP
 from opendbc.car.subaru.values import CAR, CarControllerParams, SubaruSafetyFlags
@@ -205,7 +207,11 @@ class TestSubaruAngleSafetyBase(TestSubaruSafetyBase, common.AngleSteeringSafety
       for sign in (-1, 1):
         with self.subTest(sign=sign, start_speed=start_speed, end_speed=end_speed):
           self.setUp()
-          ci = CarInterface(CarInterface.get_non_essential_params(platform))
+          fw = [CarParams.CarFw(brand="subaru", ecu=kind, address=addr, fwVersion=versions[0])
+                for (kind, addr, _), versions in FW_VERSIONS[platform].items()]
+          cp = CarInterface.get_params(platform, gen_empty_fingerprint(), fw, alpha_long=False, is_release=False, docs=False)
+          self.assertFalse(cp.dashcamOnly)
+          ci = CarInterface(cp)
           ci.update([])
           angle = sign * measured
           for _ in range(6):
