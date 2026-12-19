@@ -269,6 +269,17 @@ FW_VERSIONS = {
       b'\xe8!cp\x07',
     ],
   },
+  CAR.SUBARU_WRX_2024: {
+    (Ecu.abs, 0x7b0, None): [
+      b'\xa4 $B\x00',
+    ],
+    (Ecu.fwdCamera, 0x787, None): [
+      b'\x0b!\x08\x015\x00\x00\x00\x00\x00',
+    ],
+    (Ecu.engine, 0x7a2, None): [
+      b'\xfd,\xb0p\x07',
+    ],
+  },
   CAR.SUBARU_WRX_2026: {
     (Ecu.abs, 0x7b0, None): [
       b'\xa4 &C\x00',

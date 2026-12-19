@@ -4,17 +4,72 @@ import unittest
 
 import numpy as np
 
-from opendbc.car import Bus, structs
+from opendbc.can import CANPacker
+from opendbc.car import Bus, gen_empty_fingerprint, structs
+from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.lateral import MAX_LATERAL_ACCEL
 from opendbc.car.subaru.carcontroller import get_safety_CP
 from opendbc.car.subaru.carstate import CarState
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.interface import CarInterface
-from opendbc.car.subaru.values import CAR, CarControllerParams, SubaruFlags
+from opendbc.car.subaru.values import CAR, DBC, CanBus, CarControllerParams, SubaruFlags
 from opendbc.car.vehicle_model import VehicleModel
 
 
 class TestSubaruFingerprint(unittest.TestCase):
+  def test_wrx_2024_manual_capture(self):
+    # Diagnostic responses from the stationary 2024 6MT. The alternate
+    # camera query is logged separately and is not a matching identifier.
+    ecu = structs.CarParams.Ecu
+    firmware = [
+      structs.CarParams.CarFw(brand="subaru", ecu=ecu.fwdCamera, address=0x787, bus=0, fwVersion=bytes.fromhex("0b210801350000000000")),
+      structs.CarParams.CarFw(brand="subaru", ecu=ecu.fwdCamera, address=0x787, bus=0, fwVersion=bytes.fromhex("20020e"), logging=True),
+      structs.CarParams.CarFw(brand="subaru", ecu=ecu.abs, address=0x7b0, bus=1, fwVersion=bytes.fromhex("a420244200")),
+      structs.CarParams.CarFw(brand="subaru", ecu=ecu.engine, address=0x7a2, bus=1, fwVersion=bytes.fromhex("fd2cb07007")),
+    ]
+    platform = CAR.SUBARU_WRX_2024
+    assert match_fw_to_car(firmware, "", log=False) == (True, {platform})
+    donor = [structs.CarParams.CarFw(brand="subaru", ecu=kind, address=addr, fwVersion=versions[0])
+             for (kind, addr, _), versions in FW_VERSIONS[CAR.SUBARU_WRX_2026].items()]
+    assert match_fw_to_car(donor, "", log=False) == (True, {CAR.SUBARU_WRX_2026})
+    mixed = [firmware[0], *(fw for fw in donor if fw.ecu != ecu.fwdCamera)]
+    assert not match_fw_to_car(mixed, "", allow_fuzzy=False, log=False)[1]
+
+    fp = gen_empty_fingerprint()
+    for release in (False, True):
+      donor_cp = CarInterface.get_params(CAR.SUBARU_WRX_2026, fp, donor, alpha_long=False, is_release=release, docs=False)
+      assert donor_cp.dashcamOnly == release
+    mixed_cp = CarInterface.get_params(CAR.SUBARU_WRX_2026, fp, mixed, alpha_long=False, is_release=False, docs=False)
+    assert mixed_cp.dashcamOnly
+    cp = CarInterface.get_params(platform, fp, firmware, alpha_long=False, is_release=False, docs=False)
+    assert cp.transmissionType == structs.CarParams.TransmissionType.manual
+    assert cp.dashcamOnly
+    fp[CanBus.alt][0x48] = 8
+    conflicting = CarInterface.get_params(platform, fp, firmware, alpha_long=False, is_release=False, docs=False)
+    assert conflicting.transmissionType == structs.CarParams.TransmissionType.unknown
+    assert conflicting.dashcamOnly
+
+    ci = CarInterface(cp)
+    ci.update([])
+    packer = CANPacker(DBC[platform][Bus.pt])
+    for i, (clutch, neutral) in enumerate(((False, False), (True, False), (True, True), (True, False), (False, False)), 1):
+      messages = [
+        packer.make_can_msg("Throttle", CanBus.main, {"Neutral": neutral}),
+        packer.make_can_msg("Cruise_Status", CanBus.alt, {"Clutch_Depressed": clutch}),
+        packer.make_can_msg("Dashlights", CanBus.main, {"LEFT_BLINKER": i == 1, "RIGHT_BLINKER": i == 2}),
+        packer.make_can_msg("ES_DashStatus", CanBus.camera, {"Cruise_On": i >= 3}),
+        packer.make_can_msg("ES_LKAS_State", CanBus.camera, {"LKAS_Dash_State": int(i >= 3)}),
+      ]
+      cs = ci.update([(i * 50_000_000, messages)])
+      assert cs.carNotReady == clutch
+      assert cs.gearShifter == (structs.CarState.GearShifter.neutral if neutral else structs.CarState.GearShifter.unknown)
+      assert cs.cruiseState.available == (i >= 3) and not cs.cruiseState.enabled
+      assert not cs.buttonEvents
+      if i == 1:
+        assert cs.leftBlinker
+      if i == 2:
+        assert cs.rightBlinker
+
   def test_fw_version_format(self):
     for platform, fws_per_ecu in FW_VERSIONS.items():
       for (ecu, _, _), fws in fws_per_ecu.items():

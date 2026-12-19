@@ -231,6 +231,11 @@ class CAR(Platforms):
     CarSpecs(mass=1560, wheelbase=2.675, steerRatio=13.5),
     flags=SubaruFlags.LKAS_ANGLE | SubaruFlags.MANUAL,
   )
+  SUBARU_WRX_2024 = SubaruGen2PlatformConfig(
+    [SubaruCarDocs("Subaru WRX 2024", "EyeSight Driver Assistance (6-speed manual)", car_parts=CarParts.common([CarHarness.subaru_d]))],
+    SUBARU_WRX_2026.specs,
+    flags=SubaruFlags.LKAS_ANGLE | SubaruFlags.MANUAL,
+  )
 
 
 SUBARU_VERSION_REQUEST = bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER]) + \

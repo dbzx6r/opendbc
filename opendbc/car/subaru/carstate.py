@@ -3,7 +3,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
-from opendbc.car.subaru.values import DBC, CanBus, SubaruFlags
+from opendbc.car.subaru.values import CAR, DBC, CanBus, SubaruFlags
 from opendbc.car import CanSignalRateCalculator
 
 
@@ -56,7 +56,14 @@ class CarState(CarStateBase):
       ret.leftBlindspot = (cp.vl["BSD_RCTA"]["L_ADJACENT"] == 1) or (cp.vl["BSD_RCTA"]["L_APPROACHING"] == 1)
       ret.rightBlindspot = (cp.vl["BSD_RCTA"]["R_ADJACENT"] == 1) or (cp.vl["BSD_RCTA"]["R_APPROACHING"] == 1)
 
-    if self.CP.flags & SubaruFlags.MANUAL:
+    if self.CP.carFingerprint == CAR.SUBARU_WRX_2024:
+      # A clear neutral switch cannot tell reverse from a forward gear.
+      ret.gearShifter = structs.CarState.GearShifter.unknown
+      if self.CP.transmissionType == structs.CarParams.TransmissionType.manual:
+        ret.carNotReady = bool(cp_alt.vl["Cruise_Status"]["Clutch_Depressed"])
+        if throttle_msg["Neutral"]:
+          ret.gearShifter = structs.CarState.GearShifter.neutral
+    elif self.CP.flags & SubaruFlags.MANUAL:
       # Manual cars don't send Transmission. Report drive and let EyeSight's cruise state gate engagement
       # TODO: use the neutral, reverse, and handbrake switches
       ret.gearShifter = structs.CarState.GearShifter.drive
