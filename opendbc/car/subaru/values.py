@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from enum import Enum, IntFlag
 
 from opendbc.car import Bus, CarSpecs, DbcDict, PlatformConfig, Platforms, uds
+from opendbc.car.lateral import AngleSteeringLimitsVM
 from opendbc.car.structs import CarParams
 from opendbc.car.docs_definitions import CarFootnote, CarHarness, CarDocs, CarParts, Column
 from opendbc.car.fw_query_definitions import FwQueryConfig, Request, StdQueries, p16
@@ -10,6 +11,11 @@ Ecu = CarParams.Ecu
 
 
 class CarControllerParams:
+  ANGLE_LIMITS: AngleSteeringLimitsVM = AngleSteeringLimitsVM(
+    190,  # deg, EPS faults above ~200
+    MAX_ANGLE_RATE=5,  # deg/frame, comfort rate limit
+  )
+
   def __init__(self, CP):
     self.STEER_STEP = 2                # how often we update the steer cmd
     self.STEER_DELTA_UP = 50           # torque increase per refresh, 0.8s to max
@@ -57,6 +63,7 @@ class SubaruSafetyFlags(IntFlag):
   GEN2 = 1
   LONG = 2
   PREGLOBAL_REVERSED_DRIVER_TORQUE = 4
+  LKAS_ANGLE = 8
 
 
 class SubaruFlags(IntFlag):
@@ -74,6 +81,8 @@ class SubaruFlags(IntFlag):
   PREGLOBAL = 16
   HYBRID = 32
   LKAS_ANGLE = 64
+  # Manual transmission: no Transmission (0x48) message, gear isn't reported
+  MANUAL = 256
 
 
 GLOBAL_ES_ADDR = 0x787
@@ -212,6 +221,16 @@ class CAR(Platforms):
     SUBARU_ASCENT.specs,
     flags=SubaruFlags.LKAS_ANGLE,
   )
+  SUBARU_WRX_2026 = SubaruGen2PlatformConfig(
+    [SubaruCarDocs("Subaru WRX tS 2026", "EyeSight Driver Assistance", car_parts=CarParts.common([CarHarness.subaru_d]))],
+    CarSpecs(wheelbase=2.675, steerRatio=13.5),
+    flags=SubaruFlags.LKAS_ANGLE | SubaruFlags.MANUAL,
+  )
+  SUBARU_WRX_2024 = SubaruGen2PlatformConfig(
+    [SubaruCarDocs("Subaru WRX 2024", "EyeSight Driver Assistance (6-speed manual)", car_parts=CarParts.common([CarHarness.subaru_d]))],
+    SUBARU_WRX_2026.specs,
+    flags=SubaruFlags.LKAS_ANGLE | SubaruFlags.MANUAL,
+  )
 
 
 SUBARU_VERSION_REQUEST = bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER]) + \
@@ -276,6 +295,8 @@ FW_QUERY_CONFIG = FwQueryConfig(
   # We don't get the EPS from non-OBD queries on GEN2 cars. Note that we still attempt to match when it exists
   non_essential_ecus={
     Ecu.eps: [c for c in CAR if c.config.flags & SubaruFlags.GLOBAL_GEN2],
+    # The WRX engine ECU doesn't always respond on the bus 1 query
+    Ecu.engine: [CAR.SUBARU_WRX_2026],
   }
 )
 
