@@ -89,7 +89,8 @@ class TestSubaruFingerprint(unittest.TestCase):
       if i == 2:
         assert cs.rightBlinker
 
-  def test_wrx_2024_eyesight_engagement(self):
+  @staticmethod
+  def _wrx_2024_engagement_check():
     platform = CAR.SUBARU_WRX_2024
     fw = [structs.CarParams.CarFw(brand="subaru", ecu=kind, address=addr, fwVersion=versions[0])
           for (kind, addr, _), versions in FW_VERSIONS[platform].items()]
@@ -98,14 +99,15 @@ class TestSubaruFingerprint(unittest.TestCase):
     ci.update([])
     dbc = DBC[platform][Bus.pt]
     packer = CANPacker(dbc)
-    output = CANParser(dbc, [("ES_LKAS_ANGLE", 50)], CanBus.main)
+    output = CANParser(dbc, [("ES_LKAS_ANGLE", 50), ("ES_LKAS_State", 10)], CanBus.main)
     cc = structs.CarControl(enabled=True, latActive=True)
     cc.actuators.steeringAngleDeg = 1
     now = 0
 
-    def check(active, expect, *, speed=72, main=True, clutch=False, neutral=False, brake=False, fault=False, missing=None, direction=1, reverse=False, cancel=False):
+    def check(active, expect, *, speed=72, main=True, clutch=False, neutral=False, brake=False, fault=False,
+              missing=None, direction=1, reverse=False, cancel=False, pedal=0, step_ms=50):
       nonlocal now
-      now += 50_000_000
+      now += step_ms * 1_000_000
       values = {
         "WRX_Direction": {f"State_{i}": direction for i in range(1, 5)},
         "BodyInfo": {"WRX_Reverse": reverse},
@@ -114,7 +116,7 @@ class TestSubaruFingerprint(unittest.TestCase):
         "ES_DashStatus": {"Cruise_On": main},
         "Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), speed),
         "Cruise_Status": {"Clutch_Depressed": clutch},
-        "Throttle": {"Neutral": neutral},
+        "Throttle": {"Neutral": neutral, "Throttle_Pedal": pedal},
         "Brake_Status": {"Brake": brake},
         "ES_Distance": {"Cruise_Fault": fault, "Cruise_Cancel": cancel},
       }
@@ -122,7 +124,7 @@ class TestSubaruFingerprint(unittest.TestCase):
               for parser in ci.can_parsers.values() for state in parser.message_states.values() if state.name != missing]
       cs = ci.update([(now, msgs)])
       assert cs.cruiseState.enabled == active
-      assert (cs.gearShifter == structs.CarState.GearShifter.drive) == (expect and not clutch)
+      assert (cs.gearShifter == structs.CarState.GearShifter.drive) == (expect and not clutch and not neutral)
       if neutral:
         assert cs.gearShifter == structs.CarState.GearShifter.neutral
       assert cs.carNotReady == clutch
@@ -131,8 +133,17 @@ class TestSubaruFingerprint(unittest.TestCase):
       _, sends = ci.apply(cc.as_reader(), now)
       ci.apply(cc.as_reader(), now + 10_000_000)
       output.update([(now, sends)])
-      assert output.vl_all["ES_LKAS_ANGLE"]["LKAS_Request"] == [int(expect)]
+      request = expect and (clutch or not neutral)
+      assert output.vl_all["ES_LKAS_ANGLE"]["LKAS_Request"] == [int(request)]
+      dash = output.vl_all["ES_LKAS_State"]["LKAS_Dash_State"]
+      if any(addr == 0x322 for addr, _, _ in sends):
+        assert dash == [2 if request else 0]
+      assert all(addr != 0x221 for addr, _, _ in sends)
 
+    return check
+
+  def test_wrx_2024_eyesight_engagement(self):
+    check = self._wrx_2024_engagement_check()
     check(True, False)  # started with cruise already active
     check(False, False)
     check(True, False, clutch=True)
@@ -141,6 +152,8 @@ class TestSubaruFingerprint(unittest.TestCase):
     check(True, True)
     for tick in range(33):
       check(True, True, clutch=True, neutral=8 <= tick < 11)
+    check(True, True)
+    check(False, False)
     check(True, True)
     for _ in range(60):
       check(True, True, clutch=True)
@@ -164,6 +177,55 @@ class TestSubaruFingerprint(unittest.TestCase):
         check(True, True, missing=name)
       check(True, False, missing=name)
       check(True, False)
+
+  def test_wrx_2024_double_clutch(self):
+    check = self._wrx_2024_engagement_check()
+    check(False, False)
+    check(True, True)
+    # Recorded 5 -> 4 shifts. The driver releases the clutch in neutral
+    # during the throttle blip, then presses it again to select fourth.
+    for gap_ms in (101, 50):
+      check(True, True, clutch=True)
+      check(True, True, clutch=True, neutral=True)
+      check(True, True, neutral=True, pedal=74)
+      check(True, True, clutch=True, neutral=True, step_ms=gap_ms)
+      check(True, True, clutch=True)
+      check(True, True)
+    # A single shift budget includes both pedal presses.
+    for tick in range(60):
+      check(True, True, clutch=tick != 15, neutral=10 <= tick < 20)
+    check(True, False, clutch=True)
+    check(True, False)
+    for reason in ({"brake": True}, {"cancel": True}, {"fault": True}, {"main": False}, {"direction": 0},
+                   {"neutral": False}, {"step_ms": 150}, {"clutch": True, "step_ms": 150}):
+      check(False, False)
+      check(True, True)
+      check(True, True, clutch=True, neutral=True)
+      check(True, True, neutral=True)
+      check(True, False, **({"neutral": True} | reason))
+      check(True, False, clutch=True)
+      check(True, False)
+
+  def test_wrx_2024_shift_boundaries(self):
+    check = self._wrx_2024_engagement_check()
+    for double_clutch, final_ms, expect in ((False, 50, True), (True, 49, True), (True, 50, False)):
+      check(False, False)
+      check(True, True)
+      for tick in range(60):
+        check(True, True, clutch=not (double_clutch and tick == 15), neutral=10 <= tick < 20)
+      check(True, expect, step_ms=final_ms)  # return at 2.999 or 3.000 s
+    check(False, False)
+    check(True, True)
+    check(True, True, clutch=True, neutral=True)
+    check(True, True, neutral=True)
+    check(True, True, clutch=True, neutral=True, step_ms=149)
+    check(True, False, neutral=True)  # no second gap
+    check(True, False)
+    check(False, False)
+    check(True, True)
+    check(True, True, clutch=True)
+    check(True, False, neutral=True)  # neutral only observed after release
+    check(True, False)
 
   def test_wrx_shift_with_cruise_still_active(self):
     # Reproduce the 625 control ticks after clutch-in at 25 mph. A delayed

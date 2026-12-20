@@ -55,7 +55,10 @@ class CarController(CarControllerBase):
       # Stop requests on the first steering frame even if controls still
       # carries latActive from the previous cycle.
       forward = CS.out.gearShifter == structs.CarState.GearShifter.drive and not CS.out.carNotReady
-      lat_active = (lat_active and (forward or wrx_shift_in_progress(CS.out)) and
+      # The double-clutch gap preserves the session only. Never request
+      # steering with the clutch up in neutral, even on a stale command.
+      clutch_down = CS.out.carNotReady and wrx_shift_in_progress(CS.out)
+      lat_active = (lat_active and (forward or clutch_down) and
                     CS.out.cruiseState.enabled and CS.out.cruiseState.available and not CS.out.brakePressed and
                     not CS.out.accFaulted and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent and
                     not CS.out.blockPcmEnable and CS.out.canValid and not CS.out.canTimeout)
@@ -146,7 +149,10 @@ class CarController(CarControllerBase):
         can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,
                                                         self.CP.openpilotLongitudinalControl, CC.longActive, hud_control.leadVisible))
 
-        can_sends.append(subarucan.create_es_lkas_state(self.packer, self.frame // 10, CS.es_lkas_state_msg, CC.enabled, hud_control.visualAlert,
+        # The cluster's green steering indicator must follow the request,
+        # even when the ACC session spans a double-clutch pause.
+        lkas_enabled = lat_active if self.CP.carFingerprint == CAR.SUBARU_WRX_2024 else CC.enabled
+        can_sends.append(subarucan.create_es_lkas_state(self.packer, self.frame // 10, CS.es_lkas_state_msg, lkas_enabled, hud_control.visualAlert,
                                                         hud_control.leftLaneVisible, hud_control.rightLaneVisible,
                                                         hud_control.leftLaneDepart, hud_control.rightLaneDepart))
 

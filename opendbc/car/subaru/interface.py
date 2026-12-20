@@ -18,6 +18,32 @@ class CarInterface(CarInterfaceBase):
     super().__init__(CP)
     self.wrx_acc_armed = False
     self.wrx_shift_start = None
+    self.wrx_clutch_release = None
+
+  def _wrx_shift_valid(self, prev: structs.CarState, cs: structs.CarState, now: int) -> bool:
+    # Only called for an existing ACC session. Both presses of a double
+    # clutch share the original three seconds, including the return to gear.
+    neutral = structs.CarState.GearShifter.neutral
+    if not cs.carNotReady and cs.gearShifter != neutral and self.wrx_clutch_release is None:
+      # Preserve ordinary shifts that finish on the timeout sample.
+      return True
+    if self.wrx_shift_start is None:
+      if not cs.carNotReady:
+        return False
+      self.wrx_shift_start = now
+    if not 0 <= now - self.wrx_shift_start < 3_000_000_000:
+      return False
+
+    # In two 5 -> 4 shifts the clutch came up for 50 and 101 ms in
+    # neutral. Allow one such interval only after seeing clutch + neutral.
+    # Require the second press before accepting a return to gear.
+    if self.wrx_clutch_release is not None and not prev.carNotReady:
+      return 0 <= now - self.wrx_clutch_release < 150_000_000 and (cs.carNotReady or cs.gearShifter == neutral)
+    if not cs.carNotReady and cs.gearShifter == neutral:
+      if not prev.carNotReady or prev.gearShifter != neutral or self.wrx_clutch_release is not None:
+        return False
+      self.wrx_clutch_release = now
+    return True
 
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate: CAR, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
@@ -150,20 +176,14 @@ class CarInterface(CarInterfaceBase):
         ret.gearShifter = gear.reverse
       forward = not reverse and all(direction[f"State_{i}"] == 1 for i in range(1, 5))
 
-      # The recorded shift lasted 1.65 s, including 150 ms in neutral. Only
-      # continue an existing engagement. Never enter on a depressed clutch.
-      if not continuing or not ret.carNotReady:
-        self.wrx_shift_start = None
-      elif self.wrx_shift_start is None:
-        self.wrx_shift_start = now
-      shifting = self.wrx_shift_start is not None and 0 <= now - self.wrx_shift_start < 3_000_000_000
       in_gear = not ret.carNotReady and ret.gearShifter != gear.neutral
+      gear_valid = self._wrx_shift_valid(prev, ret, now) if continuing else in_gear
       # EyeSight can announce cancel a full ES_Status sample before ACC
       # drops. Treat it only as an inhibit, never as an engagement input.
       cancel = bool(alt.vl["ES_Distance"]["Cruise_Cancel"])
       ready = (valid and forward and not cancel and ret.cruiseState.available and not ret.cruiseState.nonAdaptive and
                not ret.accFaulted and not ret.steerFaultPermanent and not ret.steerFaultTemporary and not ret.brakePressed and
-               (in_gear or shifting) and min(ret.vEgoRaw, ret.vEgo) >= threshold)
+               gear_valid and min(ret.vEgoRaw, ret.vEgo) >= threshold)
       if not ret.cruiseState.enabled:
         self.wrx_acc_armed = valid
       else:
@@ -171,6 +191,9 @@ class CarInterface(CarInterfaceBase):
         self.wrx_acc_armed = False
         if not ret.blockPcmEnable and in_gear:
           ret.gearShifter = gear.drive
+      if in_gear or not ret.cruiseState.enabled or ret.blockPcmEnable:
+        self.wrx_shift_start = None
+        self.wrx_clutch_release = None
     return ret
 
   @staticmethod

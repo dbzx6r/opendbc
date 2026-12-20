@@ -239,8 +239,8 @@ WRX_CARS = {CAR.SUBARU_WRX_2024, CAR.SUBARU_WRX_2026}
 def wrx_shift_in_progress(cs: CarState) -> bool:
   # Only for the 2024 interface, which sets blockPcmEnable on expired or
   # invalid shifts. Keep neutral and clutch observations visible in CarState.
-  return (cs.cruiseState.enabled and not cs.blockPcmEnable and cs.carNotReady and
-          cs.gearShifter in (CarState.GearShifter.neutral, CarState.GearShifter.unknown))
+  return (cs.cruiseState.enabled and not cs.blockPcmEnable and
+          (cs.gearShifter == CarState.GearShifter.neutral or (cs.carNotReady and cs.gearShifter == CarState.GearShifter.unknown)))
 
 
 SUBARU_VERSION_REQUEST = bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER]) + \
