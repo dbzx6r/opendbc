@@ -31,6 +31,22 @@ class TestWrxCruiseSwitch(unittest.TestCase):
       address, data, bus = self.pack("Cruise_Status", 1, {"WRX_Gear_Indicator": gear, "Clutch_Depressed": 1})
       self.assertEqual((address, bus, data[4], data[5]), (0x241, 1, gear << 3, 0x80))
 
+  def test_acc_after_withdrawal_needs_one_complete_new_cycle(self):
+    switch = WrxCruiseSwitch()
+    self.observe(switch, 1_000_000, self.cycle(0))
+    old, new = (self.cycle(i, main=True, acc=True) for i in (1, 2))
+    self.observe(switch, 50_000_000, old[:1])
+    withdrawal = 55_000_000
+    self.observe(switch, 60_000_000, old[1:])
+    self.assertFalse(switch.acc_active_since(withdrawal))
+    self.observe(switch, 100_000_000, new[:1])
+    self.assertFalse(switch.acc_active_since(withdrawal))
+    self.observe(switch, 110_000_000, new[1:])
+    self.assertTrue(switch.acc_active_since(withdrawal))
+    self.assertFalse(switch.acc_active_since(100_000_000))
+    self.observe(switch, 150_000_000, self.cycle(3, main=True, acc=True, pulse=True))
+    self.assertFalse(switch.acc_active_since(withdrawal))
+
   def test_switch_order(self):
     # All six arrival orders, including a delayed state change and a 4-bit counter wrap.
     for order, delay in product(permutations(range(3)), (False, True)):

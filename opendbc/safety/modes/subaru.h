@@ -157,6 +157,9 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     const bool lateral_allowed = safety.m_mads_state.system_enabled ? wrx_lateral_allowed() : safety.controls_allowed;
     violation = steer_angle_cmd_checks_vm_allowed(desired_angle, lkas_request, SUBARU_ANGLE_STEERING_LIMITS, SUBARU_STEERING_PARAMS, lateral_allowed);
     if (safety.m_mads_state.system_enabled) {
+      if (!lkas_request && !violation) {
+        safety.wrx_override_pending = false;
+      }
       safety.wrx_request_prev = lkas_request && !violation;
     }
   }

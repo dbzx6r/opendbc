@@ -44,6 +44,8 @@ class WrxMadsInterface(CarInterface):
     self._holding = False
     self._oldest = self._now = 0
     self._clear = False
+    self._override_pending = False
+    self._last_withdrawal = 0
 
   def update(self, can_packets):
     cs = super().update(can_packets)
@@ -52,6 +54,7 @@ class WrxMadsInterface(CarInterface):
     now = can_packets[-1][0] if can_packets else 0
     healthy = cs.canValid and not cs.canTimeout and self.camera.can_valid
     main_clear = True
+    was_available = self.switch.main_available
     for stamp, frames in can_packets:
       self.switch.update(stamp, frames, healthy)
       main = self.switch.parser.vl["WRX_Cruise_Status"]
@@ -75,14 +78,24 @@ class WrxMadsInterface(CarInterface):
     cs.stockLkas = any(_samples(self.camera, "ES_LKAS_ANGLE", "LKAS_Request"))
     cs.invalidLkasSetting = any(_samples(cam, "ES_LKAS_State", "LKAS_Dash_State"))
     cs.stockAeb |= any(_samples(alt, "ES_Brake", "AEB_Status"))
-    cs.steeringDisengage = any(abs(t) > 80 for t in _samples(pt, "Steering_Torque", "Steer_Torque_Sensor"))
+    # Preserve a brief override through the next periodic steering message.
+    override = any(abs(t) > 80 for t in pt.vl_all["Steering_Torque"]["Steer_Torque_Sensor"])
+    self._override_pending |= override
+    cs.steeringPressed |= override
+    if cs.steeringPressed and self.switch.main_available and not was_available:
+      self.switch.reset()  # Only an existing session may resume on release.
     eps_fault = any(any(_samples(pt, "Steering_Torque", s)) for s in ("Steer_Error_1", "Steer_Error_2", "Steer_Warning"))
     cancel = any(_samples(alt, "ES_Distance", "Cruise_Cancel"))
     fault = (any(_samples(cam, "ES_DashStatus", "Cruise_Fault")) or
              any(any(_samples(alt, m, "Cruise_Fault")) for m in ("ES_Distance", "ES_Status")))
-    self._clear = healthy and main_clear and not (fault or cancel or eps_fault or cs.stockLkas or cs.invalidLkasSetting or
-                                                cs.stockAeb or cs.steeringDisengage)
+    # Panda discards cruise history on a hard withdrawal. Keep the main
+    # switch state intact, but wait for fresh ACC status before requesting.
+    revoked = not healthy or fault or eps_fault or cs.stockLkas or cs.invalidLkasSetting or cs.stockAeb or cs.steeringDisengage
+    if revoked:
+      self._last_withdrawal = now
+    self._clear = not revoked and main_clear and not cancel
     if cs.cruiseState.enabled:
+      self._clear &= self.switch.acc_active_since(self._last_withdrawal)
       # Stock ACC owns both manual shift timers and the double-clutch gap.
       if cs.blockPcmEnable or not self._clear:
         self._holding = False
@@ -111,7 +124,8 @@ class WrxMadsInterface(CarInterface):
   def apply(self, c, now_nanos=None):
     cs = self.CS.out
     now = self._now if now_nanos is None else now_nanos
-    self.CC.inhibited = not (self._clear and self._now <= now <= self._oldest + WRX_INPUT_TIMEOUT_NS)
+    fresh = self._now <= now <= self._oldest + WRX_INPUT_TIMEOUT_NS
+    self.CC.inhibited = cs.steeringPressed or self._override_pending or not self._clear or not fresh
     independent = (self.mads_active and self.lateral_allowed and c.latActive and not c.longActive and not c.cruiseControl.cancel and
                    not self.CC.inhibited and not cs.blockPcmEnable and cs.cruiseState.available and self.brake_mode in (0, 1, 2))
     self.CC.standby = (independent and not cs.cruiseState.enabled and not c.enabled and
@@ -119,7 +133,12 @@ class WrxMadsInterface(CarInterface):
     result = super().apply(c, now)
     # A brake-driven ACC drop can retain an independent session only after
     # a real request. An intervening non-steering tick cannot start one.
-    issued = next((bool(data[1] & 0x10) for addr, data, bus in result[1] if addr == 0x124 and bus == CanBus.main), self._holding)
+    issued = self._holding
+    for addr, data, bus in result[1]:
+      if addr == 0x124 and bus == CanBus.main:
+        issued = bool(data[1] & 0x10)
+        if not issued:
+          self._override_pending = False
     acc = cs.cruiseState.enabled and c.enabled and not cs.brakePressed and cs.gearShifter == Gear.drive
     self._holding = issued and independent and (acc or self.CC.standby)
     return result

@@ -118,6 +118,11 @@ static bool wrx_inputs_fresh(void) {
   return fresh;
 }
 
+static bool wrx_driver_override(void) {
+  const int torque = safety.torque_driver.values[0];
+  return (torque > 80) || (torque < -80);
+}
+
 static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
   // The common RX hook does not dispatch malformed lengths.
   if (!whitelisted) {
@@ -137,8 +142,11 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
   // Each inhibit is cleared only by a good sample of the same signal.
   bool inhibit = false;
   if (msg->addr == MSG_SUBARU_Steering_Torque) {
-    const int torque = safety.torque_driver.values[0];
-    inhibit = (torque > 80) || (torque < -80) || GET_BIT(msg, 12U) || GET_BIT(msg, 28U) || GET_BIT(msg, 29U);
+    // A brief override and release can both arrive between two angle commands.
+    if (wrx_driver_override() && safety.wrx_request_prev) {
+      safety.wrx_override_pending = true;
+    }
+    inhibit = GET_BIT(msg, 12U) || GET_BIT(msg, 28U) || GET_BIT(msg, 29U);
   } else if (msg->addr == MSG_SUBARU_Throttle) {
     inhibit = (GET_BYTES_LE(msg, 2, 2) & 0x1FFFU) == 0U;
     safety.wrx_neutral = GET_BIT(msg, 31U);
@@ -180,7 +188,7 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     const WrxCruiseMonitor *c = &safety.wrx_cruise;
     if (!c->previous_valid || ((msg->addr == 0x22CU) && !c->main_on)) {
       safety.wrx_main_qualified = false;
-    } else if ((edge == WRX_MAIN_ON_RELEASE) && !safety.brake_pressed) {
+    } else if ((edge == WRX_MAIN_ON_RELEASE) && !safety.brake_pressed && !wrx_driver_override()) {
       safety.wrx_main_qualified = true;
     } else {
       // Only a new, fully observed main-on release may start a session.
@@ -203,7 +211,10 @@ static bool wrx_lateral_allowed(void) {
     wrx_revoke();
     return false;
   }
-  if ((safety.wrx_inhibits != 0U) || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
+  // Driver torque suppresses each request without cancelling the cruise session.
+  // EPS errors on the same frame still revoke authorization in wrx_mads_rx.
+  if (wrx_driver_override() || safety.wrx_override_pending || (safety.wrx_inhibits != 0U) ||
+      safety.wrx_cancel || !safety.wrx_cruise.main_on) {
     return false;
   }
   if (safety.wrx_cruise.acc) {

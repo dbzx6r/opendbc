@@ -32,10 +32,15 @@ class WrxCruiseSwitch:
     self._parts: dict[str, tuple[int, bool, bool]] = {}
     self._counter = -1
     self._stamp = 0
+    self._cycle_start = 0
     self._last_update = 0
     self._previous: tuple[bool, bool, bool] | None = None
     self._pending = False
     self._main_on_pulse = False
+
+  def acc_active_since(self, stamp_ns: int) -> bool:
+    """Require a complete, uncancelled ACC cycle received after withdrawal."""
+    return self._previous == (True, True, False) and self._cycle_start > stamp_ns
 
   @property
   def in_standby_pulse(self) -> bool:
@@ -116,6 +121,7 @@ class WrxCruiseSwitch:
 
     previous = self._previous
     self._previous = main, acc, pulse
+    self._cycle_start = min(self.parser.ts_nanos[m]["COUNTER"] for m in self.MESSAGES)
     self._counter, self._stamp = counter, now_ns
     if previous is None:
       self._pending = False

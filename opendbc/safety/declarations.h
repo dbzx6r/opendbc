@@ -369,6 +369,7 @@ typedef struct {
   bool wrx_main_qualified;
   bool wrx_cancel;
   bool wrx_request_prev;
+  bool wrx_override_pending;
   bool wrx_dashboard;
   bool wrx_clutch;
   bool wrx_gear;
