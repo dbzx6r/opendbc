@@ -376,6 +376,7 @@ typedef struct {
   bool wrx_clutch;
   bool wrx_gear;
   bool wrx_neutral;
+  bool wrx_direction_ambiguous;
   uint32_t wrx_inhibits;
 } SafetyState;
 

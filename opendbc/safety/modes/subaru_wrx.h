@@ -156,7 +156,10 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     safety.wrx_gear = (gear >= 1U) && (gear <= 6U);
     inhibit = gear == 7U;
   } else if (msg->addr == 0x22DU) {
-    inhibit = (GET_BYTES_LE(msg, 4, 4) & 0x0C0C0C0CU) != 0x04040404U;
+    const uint32_t direction = GET_BYTES_LE(msg, 4, 4) & 0x0C0C0C0CU;
+    // Each two-bit field must be 1 or 3. Any 0 or 2 is a hard inhibit.
+    inhibit = (direction & 0x04040404U) != 0x04040404U;
+    safety.wrx_direction_ambiguous = !inhibit && (direction != 0x04040404U);
   } else if (msg->addr == 0x3ACU) {
     inhibit = GET_BIT(msg, 52U);
   } else if (msg->addr == 0x228U) {
@@ -188,7 +191,7 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     const WrxCruiseMonitor *c = &safety.wrx_cruise;
     if (!c->previous_valid || ((msg->addr == 0x22CU) && !c->main_on)) {
       safety.wrx_main_qualified = false;
-    } else if ((edge == WRX_MAIN_ON_RELEASE) && !safety.brake_pressed && !wrx_driver_override()) {
+    } else if ((edge == WRX_MAIN_ON_RELEASE) && !safety.wrx_direction_ambiguous && !safety.brake_pressed && !wrx_driver_override()) {
       safety.wrx_main_qualified = true;
     } else {
       // Only a new, fully observed main-on release may start a session.
@@ -196,6 +199,18 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     safety.wrx_cancel = c->main_pulse || c->distance_pulse;
   }
   const bool main = safety.wrx_main_qualified;
+  if (safety.wrx_direction_ambiguous) {
+    // Direction can briefly report 3 at a stop. Keep only a live standby
+    // session, never an active request. Recheck on every monitored frame.
+    safety.wrx_request_prev = false;
+    if (safety.vehicle_moving || !safety.wrx_clutch || safety.wrx_gear || !main || !safety.wrx_dashboard ||
+        safety.wrx_cancel || safety.wrx_cruise.acc || safety.controls_allowed || !safety.controls_allowed_lateral ||
+        !safety.heartbeat_engaged_mads || wrx_driver_override() || safety.wrx_override_pending ||
+        (safety.brake_pressed && (safety.m_mads_state.disengage_lateral_on_brake || safety.m_mads_state.pause_lateral_on_brake))) {
+      wrx_revoke();
+      return;
+    }
+  }
   mads_state_update(safety.vehicle_moving, main, main && safety.controls_allowed, safety.brake_pressed, false);
   // A held brake or concurrent inhibit cannot leave a deferred request.
   if (!main || (safety.brake_pressed && safety.m_mads_state.disengage_lateral_on_brake)) {
@@ -214,7 +229,7 @@ static bool wrx_lateral_allowed(void) {
   // Driver torque suppresses each request without cancelling the cruise session.
   // EPS errors on the same frame still revoke authorization in wrx_mads_rx.
   if (safety_redundancy_fault || wrx_driver_override() || safety.wrx_override_pending || (safety.wrx_inhibits != 0U) ||
-      safety.wrx_cancel || !safety.wrx_cruise.main_on) {
+      safety.wrx_direction_ambiguous || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
     return false;
   }
   if (safety.wrx_cruise.acc) {
