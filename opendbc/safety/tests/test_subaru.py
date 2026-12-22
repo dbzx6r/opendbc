@@ -10,6 +10,7 @@ from opendbc.car.lateral import get_max_angle_delta_vm, get_max_angle_vm
 from opendbc.car.subaru.carcontroller import get_safety_CP
 from opendbc.car.subaru.values import CAR, CarControllerParams, SubaruSafetyFlags
 from opendbc.car.subaru.interface import CarInterface
+from opendbc.car.subaru.wrx_cruise import WrxCruiseSwitch
 from opendbc.car.structs import CarParams, CarControl, CarState
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.safety.tests.libsafety import libsafety_py
@@ -261,6 +262,61 @@ class TestSubaruGen2AngleStockLongitudinalSafety(TestSubaruAngleSafetyBase):
   RELAY_MALFUNCTION_ADDRS = {SUBARU_MAIN_BUS: (SubaruMsg.ES_LKAS_ANGLE, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
                                                SubaruMsg.ES_Infotainment)}
   FWD_BLACKLISTED_ADDRS = fwd_blacklisted_addr(SubaruMsg.ES_LKAS_ANGLE)
+
+  def test_wrx_2024_acc_authority(self):
+    platform = CAR.SUBARU_WRX_2024
+    fw = [CarParams.CarFw(brand="subaru", ecu=ecu, address=addr, fwVersion=versions[0])
+          for (ecu, addr, _), versions in FW_VERSIONS[platform].items()]
+    cp = CarInterface.get_params(platform, gen_empty_fingerprint(), fw, alpha_long=False, is_release=False, docs=False)
+    self.assertEqual(cp.safetyConfigs[0].safetyParam, self.SAFETY_PARAM)
+    ci = CarInterface(cp)
+    ci.update([])
+    switch = WrxCruiseSwitch()
+    # Hold lateral intent high across ACC loss. Only real ES_Status edges can
+    # arm stock Panda, and an earlier request must fail after ACC drops.
+    cc = CarControl(latActive=True)
+    cc.actuators.steeringAngleDeg = 1.0
+    previous_request = None
+    for i, (main, pulse, acc, available) in enumerate((
+      (False, False, False, False), (True, True, False, False), (True, False, False, True),
+      (True, False, True, True), (True, False, True, True), (True, True, False, True),
+      (True, False, False, True), (False, False, False, False),
+    )):
+      now = (i + 1) * 50_000_000
+      self.safety.set_timer(now // 1000)
+      values = {
+        "ES_Status": {"Cruise_Activated": acc}, "ES_Distance": {"Cruise_Cancel": pulse},
+        "ES_DashStatus": {"Cruise_On": main}, "Cruise_Status": {"WRX_Gear_Indicator": 4},
+        "WRX_Direction": {f"State_{j}": 1 for j in range(1, 5)},
+        "Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 72),
+      }
+      frames = [self.packer.make_can_msg(st.name, parser.bus, values.get(st.name, {}))
+                for parser in ci.can_parsers.values() for st in parser.message_states.values()]
+      frames.append(self.packer.make_can_msg("WRX_Cruise_Status", SUBARU_ALT_BUS, {"Cruise_On": main, "Cruise_Cancel": pulse}))
+      for addr, dat, bus in frames:
+        self.assertTrue(self._rx(libsafety_py.make_CANPacket(addr, bus, dat)))
+      cs = ci.update([(now, frames)])
+      switch.update(now, frames, cs.canValid and not cs.canTimeout)
+      self.assertEqual(switch.main_available, available)
+      self.assertEqual(cs.cruiseState.enabled, acc)
+      self.assertEqual(self.safety.get_controls_allowed(), acc)
+      if previous_request is not None and not acc:
+        self.assertFalse(self._tx(previous_request))
+        previous_request = None
+      cc.enabled = acc
+      for tick in range(5):
+        t = now + tick * 10_000_000
+        self.safety.set_timer(t // 1000)
+        _, sends = ci.apply(cc.as_reader(), t)
+        self.assertFalse(any(addr == SubaruMsg.ES_Distance for addr, _, _ in sends))
+        angles = [dat for addr, dat, bus in sends if addr == SubaruMsg.ES_LKAS_ANGLE and bus == SUBARU_MAIN_BUS]
+        self.assertEqual(len(angles), int((5 * i + tick) % 2 == 0))
+        for angle in angles:
+          self.assertEqual(bool(angle[1] & 0x10), acc)
+          packet = libsafety_py.make_CANPacket(SubaruMsg.ES_LKAS_ANGLE, SUBARU_MAIN_BUS, angle)
+          self.assertTrue(self._tx(packet))
+          if acc:
+            previous_request = packet
 
   def test_eyesight_owns_distance(self):
     for allowed in (False, True):
