@@ -42,8 +42,8 @@ class CarController(CarControllerBase):
       self.VM = VehicleModel(get_safety_CP())
       self.angle_filter = FirstOrderFilter(0.0, 0.3, DT_CTRL)
 
-  def _wrx_cruise_allowed(self, cs):
-    return cs.cruiseState.enabled and cs.cruiseState.available and not cs.brakePressed
+  def _wrx_cruise_allowed(self, cs, cc):
+    return not cc.wrxMadsMonoTime and cs.cruiseState.enabled and cs.cruiseState.available and not cs.brakePressed
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -62,7 +62,7 @@ class CarController(CarControllerBase):
       # steering with the clutch up in neutral, even on a stale command.
       clutch_down = CS.out.carNotReady and wrx_shift_in_progress(CS.out)
       lat_active = (lat_active and (forward or clutch_down) and
-                    self._wrx_cruise_allowed(CS.out) and
+                    self._wrx_cruise_allowed(CS.out, CC) and
                     not CS.out.accFaulted and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent and
                     not CS.out.blockPcmEnable and CS.out.canValid and not CS.out.canTimeout)
     if self.CP.flags & SubaruFlags.MANUAL:
@@ -72,7 +72,8 @@ class CarController(CarControllerBase):
         self.angle_filter.update_alpha(float(np.interp(CS.out.vEgo, [5.0, 10.0, 20.0], [0.3, 0.1, 0.0])))
         self.angle_filter.update(actuators.steeringAngleDeg)
       else:
-        self.angle_filter.x = actuators.steeringAngleDeg
+        # A rejected standby target must not seed the next ACC request.
+        self.angle_filter.x = CS.out.steeringAngleDeg if CC.wrxMadsMonoTime else actuators.steeringAngleDeg
 
     if (self.frame % self.p.STEER_STEP) == 0:
       if self.CP.flags & SubaruFlags.MANUAL:

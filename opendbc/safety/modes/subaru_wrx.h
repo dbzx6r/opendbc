@@ -213,7 +213,7 @@ static bool wrx_lateral_allowed(void) {
   }
   // Driver torque suppresses each request without cancelling the cruise session.
   // EPS errors on the same frame still revoke authorization in wrx_mads_rx.
-  if (wrx_driver_override() || safety.wrx_override_pending || (safety.wrx_inhibits != 0U) ||
+  if (safety_redundancy_fault || wrx_driver_override() || safety.wrx_override_pending || (safety.wrx_inhibits != 0U) ||
       safety.wrx_cancel || !safety.wrx_cruise.main_on) {
     return false;
   }

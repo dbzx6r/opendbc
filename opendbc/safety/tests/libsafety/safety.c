@@ -69,8 +69,13 @@ bool wrx_mads_init(int mode, bool bsd) {
   return safety_states_equal();
 }
 
+void wrx_test_drop_secondary_heartbeat(void) {
+  safety_b.state.heartbeat_engaged_mads = false;
+}
+
 bool get_controls_allowed_lateral(void) {
-  return safety_controls_allowed_mads();
+  // Raw lateral session used to exercise the upstream state machine.
+  return safety_mads_session_allowed();
 }
 
 bool safety_config_valid() {

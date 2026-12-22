@@ -427,8 +427,11 @@ bool safety_tx_hook(CANPacket_t *msg) {
   bool allowed_b = tx_hook_copy(msg);
   current_copy = &safety_a;
   bool allowed = tx_hook_copy(msg);
-  (void)safety_redundancy_check(allowed == allowed_b);
-  return allowed;
+  // A disagreement latches the fault and resynchronizes the copies.
+  // Also veto this very command under independent lateral control.
+  const bool mads = safety_a.state.m_mads_state.system_enabled || safety_b.state.m_mads_state.system_enabled;
+  const bool agree = safety_redundancy_check(allowed == allowed_b);
+  return allowed && (!mads || agree);
 }
 
 int safety_fwd_hook(int bus_num, int addr) {
@@ -461,9 +464,15 @@ void safety_heartbeat_mads(bool engaged) {
   safety_b.state.heartbeat_engaged_mads = engaged;
 }
 
-// Report the independent session. A particular TX still has to pass the hooks.
-bool safety_controls_allowed_mads(void) {
+static bool safety_mads_session_allowed(void) {
   return safety_a.state.controls_allowed_lateral && safety_b.state.controls_allowed_lateral && !safety_redundancy_fault;
+}
+
+// A cruise edge can precede the first host heartbeat. Report permission
+// only once both copies have the heartbeat required by wrx_lateral_allowed.
+// Every command still has to pass the TX hooks.
+bool safety_controls_allowed_mads(void) {
+  return safety_mads_session_allowed() && safety_a.state.heartbeat_engaged_mads && safety_b.state.heartbeat_engaged_mads;
 }
 
 void safety_alternative_experience(int alt_exp) {

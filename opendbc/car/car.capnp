@@ -343,10 +343,13 @@ struct RadarData @0x888ad6581cf0aacb {
 # ******* car controls @ 100hz *******
 
 struct CarControl {
-  # must be true for any actuator commands to work
+  # Ordinary openpilot engagement. Independent WRX lateral requests
+  # leave this false and carry their source time alongside latActive.
   enabled @0 :Bool;
   latActive @11: Bool;
   longActive @12: Bool;
+  # Original selfdriveStateSP timestamp. Zero for ordinary controls.
+  wrxMadsMonoTime @19 :UInt64;
 
   # Final actuator commands
   actuators @6 :Actuators;

@@ -1,5 +1,6 @@
-"""Offline WRX integration fixture. No registration, device transport or simulated permission."""
+"""WRX interface for a separately configured independent lateral safety policy."""
 from opendbc.can import CANParser
+from opendbc.safety import ALTERNATIVE_EXPERIENCE as ALT
 from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.subaru.carcontroller import CarController
@@ -11,32 +12,42 @@ from opendbc.car.subaru.wrx_cruise import WRX_INPUT_TIMEOUT_NS, WrxCruiseSwitch,
 Gear = structs.CarState.GearShifter
 
 
-class _OfflineController(CarController):
+# Index matches sunnypilot MadsSteeringMode. Require an exact match,
+# including the brake policy, on both sides of the host/Panda boundary.
+WRX_MADS_MODES = (ALT.ENABLE_MADS, ALT.ENABLE_MADS | ALT.MADS_PAUSE_LATERAL_ON_BRAKE,
+                  ALT.ENABLE_MADS | ALT.MADS_DISENGAGE_LATERAL_ON_BRAKE)
+
+
+class _WrxMadsController(CarController):
   standby = False
   inhibited = True
 
-  def _wrx_cruise_allowed(self, cs):
+  def _wrx_cruise_allowed(self, cs, cc):
     if self.inhibited:
       return False
-    return super()._wrx_cruise_allowed(cs) if cs.cruiseState.enabled else self.standby
+    if cc.wrxMadsMonoTime:
+      return self.standby
+    return cc.enabled and super()._wrx_cruise_allowed(cs, cc)
 
 
 class WrxMadsInterface(CarInterface):
-  CarController = _OfflineController
+  CarController = _WrxMadsController
 
   def __init__(self, CP):
     super().__init__(CP)
-    if self.wrx_main_switch is None:
+    if (self.wrx_main_switch is None or CP.alternativeExperience not in WRX_MADS_MODES or len(CP.safetyConfigs) != 1 or
+        CP.safetyConfigs[0].safetyModel != structs.CarParams.SafetyModel.subaru or CP.safetyConfigs[0].safetyParam != 9):
       raise ValueError("Expected the exact stock 2024 WRX 6MT firmware profile")
     self.switch = WrxCruiseSwitch()
     self.camera = CANParser(DBC[CP.carFingerprint][Bus.pt], [("ES_LKAS_ANGLE", 50)], CanBus.camera)
     self.mads_active = self.lateral_allowed = False
-    self.brake_mode = 2
+    self.brake_mode = WRX_MADS_MODES.index(CP.alternativeExperience)
     self._holding = False
     self._oldest = self._now = 0
     self._clear = False
     self._override_pending = False
     self._last_withdrawal = 0
+    self._last_source = 0
 
   def update(self, can_packets):
     cs = super().update(can_packets)
@@ -117,7 +128,11 @@ class WrxMadsInterface(CarInterface):
     self.CC.inhibited = cs.steeringPressed or self._override_pending or not self._clear or not fresh
     independent = (self.mads_active and self.lateral_allowed and c.latActive and not c.longActive and not c.cruiseControl.cancel and
                    not self.CC.inhibited and not cs.blockPcmEnable and cs.cruiseState.available and self.brake_mode in (0, 1, 2))
-    self.CC.standby = (independent and not cs.cruiseState.enabled and not c.enabled and
+    new_source = self._last_source < c.wrxMadsMonoTime <= now
+    if new_source:
+      self._last_source = c.wrxMadsMonoTime
+    self.CC.standby = (independent and new_source and now - c.wrxMadsMonoTime < 100_000_000 and
+                       not cs.cruiseState.enabled and not c.enabled and
                        (not cs.brakePressed or (self.brake_mode == 0 and self._holding)))
     result = super().apply(c, now)
     # A brake-driven ACC drop can retain an independent session only after
@@ -128,6 +143,6 @@ class WrxMadsInterface(CarInterface):
         issued = bool(data[1] & 0x10)
         if not issued:
           self._override_pending = False
-    acc = cs.cruiseState.enabled and c.enabled and not cs.brakePressed and cs.gearShifter == Gear.drive
+    acc = not c.wrxMadsMonoTime and cs.cruiseState.enabled and c.enabled and not cs.brakePressed and cs.gearShifter == Gear.drive
     self._holding = issued and independent and (acc or self.CC.standby)
     return result
