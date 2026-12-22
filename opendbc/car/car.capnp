@@ -210,6 +210,7 @@ struct CarState {
 
   # gear
   gearShifter @14 :GearShifter;
+  wrxStandbyDrive @62 :Bool;  # WRX 6MT forward gear confirmed independently of ACC
 
   # button presses
   buttonEvents @11 :List(ButtonEvent);
@@ -242,6 +243,7 @@ struct CarState {
     speed @1 :Float32;
     speedCluster @6 :Float32;  # Set speed as shown on instrument cluster
     available @2 :Bool;
+    wrxMainQualified @7 :Bool;  # WRX main-on switch pulse and release observed
     standstill @4 :Bool;
     nonAdaptive @5 :Bool;
 

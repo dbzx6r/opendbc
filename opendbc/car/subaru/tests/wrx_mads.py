@@ -1,12 +1,12 @@
 """Offline WRX integration fixture. No registration, device transport or simulated permission."""
 from opendbc.can import CANParser
-from opendbc.car import Bus, gen_empty_fingerprint, structs
+from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.subaru.carcontroller import CarController
 from opendbc.car.subaru.interface import CarInterface
 from opendbc.car.subaru.subarucan import subaru_checksum
-from opendbc.car.subaru.values import CAR, DBC, CanBus, SubaruFlags
-from opendbc.car.subaru.wrx_cruise import WRX_INPUT_TIMEOUT_NS, WrxCruiseSwitch
+from opendbc.car.subaru.values import DBC, CanBus, SubaruFlags
+from opendbc.car.subaru.wrx_cruise import WRX_INPUT_TIMEOUT_NS, WrxCruiseSwitch, wrx_samples as _samples
 
 Gear = structs.CarState.GearShifter
 
@@ -21,22 +21,13 @@ class _OfflineController(CarController):
     return super()._wrx_cruise_allowed(cs) if cs.cruiseState.enabled else self.standby
 
 
-def _samples(parser, message, signal):
-  # Keep transient vetoes visible through the whole drained CAN batch.
-  return parser.vl_all[message][signal] or [parser.vl[message][signal]]
-
-
 class WrxMadsInterface(CarInterface):
   CarController = _OfflineController
 
   def __init__(self, CP):
-    if (CP.carFingerprint != CAR.SUBARU_WRX_2024 or CP.passive or CP.dashcamOnly or CP.openpilotLongitudinalControl or
-        CP.flags & SubaruFlags.DISABLE_EYESIGHT or CP.steerControlType != structs.CarParams.SteerControlType.angle or
-        CP.transmissionType != structs.CarParams.TransmissionType.manual or not CP.flags & SubaruFlags.MANUAL or
-        CP.fingerprintSource != structs.CarParams.FingerprintSource.fw or CP.fuzzyFingerprint or
-        CarInterface.get_params(CP.carFingerprint, gen_empty_fingerprint(), CP.carFw, False, False, False).dashcamOnly):
-      raise ValueError("Expected the exact stock 2024 WRX 6MT firmware profile")
     super().__init__(CP)
+    if self.wrx_main_switch is None:
+      raise ValueError("Expected the exact stock 2024 WRX 6MT firmware profile")
     self.switch = WrxCruiseSwitch()
     self.camera = CANParser(DBC[CP.carFingerprint][Bus.pt], [("ES_LKAS_ANGLE", 50)], CanBus.camera)
     self.mads_active = self.lateral_allowed = False
@@ -108,9 +99,7 @@ class WrxMadsInterface(CarInterface):
       cs.gearShifter = Gear.reverse
     elif any(_samples(pt, "Throttle", "Neutral")):
       cs.gearShifter = Gear.neutral
-    elif (healthy and not cs.carNotReady and not cs.standstill and min(_samples(pt, "Throttle", "Engine_RPM")) > 0 and
-          all(1 <= g <= 6 for g in _samples(alt, "Cruise_Status", "WRX_Gear_Indicator")) and
-          all(d == 1 for i in range(1, 5) for d in _samples(alt, "WRX_Direction", f"State_{i}"))):
+    elif healthy and cs.wrxStandbyDrive:
       cs.gearShifter = Gear.drive
     minimum = (16 if self._holding else 20) * CV.MPH_TO_MS
     dash = cam.vl["ES_DashStatus"]

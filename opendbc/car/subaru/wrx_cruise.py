@@ -8,9 +8,44 @@ from enum import IntEnum
 
 from opendbc.can import CANParser
 from opendbc.car import Bus, CanData
+from opendbc.car.subaru.subarucan import subaru_checksum
 from opendbc.car.subaru.values import CAR, DBC, CanBus
 
 WRX_INPUT_TIMEOUT_NS = 150_000_000
+
+
+def wrx_samples(parser, message, signal):
+  # Keep transient vetoes visible through the whole drained CAN batch.
+  return parser.vl_all[message][signal] or [parser.vl[message][signal]]
+
+
+def wrx_standby_drive(cs, pt: CANParser, alt: CANParser, has_bsm: bool, can_packets) -> bool:
+  """Check forward gear independently of ACC and its shift grace periods."""
+  if not can_packets or cs.carNotReady or cs.standstill:
+    return False
+  now = can_packets[-1][0]
+  reverse = ("BodyInfo", "BSD_RCTA") if has_bsm else ("BodyInfo",)
+  required = ((pt, ("Throttle", *reverse)), (alt, ("Cruise_Status", "WRX_Direction", "Wheel_Speeds")))
+  addresses = set()
+  for parser, messages in required:
+    for name in messages:
+      stamp = parser.ts_nanos[name]["COUNTER"]
+      if stamp <= 0 or not 0 <= now - stamp <= WRX_INPUT_TIMEOUT_NS:
+        return False
+      addresses.add((parser.dbc.name_to_msg[name].address, parser.bus))
+  # A parser can retain a previous valid sample after a corrupt frame.
+  for stamp, frames in can_packets:
+    for addr, data, bus in frames:
+      if (addr, bus) in addresses and (not 0 <= now - stamp <= WRX_INPUT_TIMEOUT_NS or
+                                      len(data) != 8 or data[0] != subaru_checksum(addr, None, bytearray(data))):
+        return False
+  wheels = (wrx_samples(alt, "Wheel_Speeds", wheel) for wheel in ("FL", "FR", "RL", "RR"))
+  return (all(any(speeds) for speeds in zip(*wheels, strict=True)) and
+          not any(any(wrx_samples(pt, m, "WRX_Reverse")) for m in reverse) and
+          not any(wrx_samples(pt, "Throttle", "Neutral")) and min(wrx_samples(pt, "Throttle", "Engine_RPM")) > 0 and
+          not any(wrx_samples(alt, "Cruise_Status", "Clutch_Depressed")) and
+          all(1 <= g <= 6 for g in wrx_samples(alt, "Cruise_Status", "WRX_Gear_Indicator")) and
+          all(d == 1 for i in range(1, 5) for d in wrx_samples(alt, "WRX_Direction", f"State_{i}")))
 
 
 class CruiseOutcome(IntEnum):

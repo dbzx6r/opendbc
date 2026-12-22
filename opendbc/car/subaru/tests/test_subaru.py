@@ -255,6 +255,94 @@ class TestSubaruFingerprint(unittest.TestCase):
           assert len(fw) == fw_size, f"{platform} {ecu}: {len(fw)} {fw_size}"
 
 
+class TestWrxDriveSignals(unittest.TestCase):
+  def setUp(self):
+    platform = CAR.SUBARU_WRX_2024
+    fw = [structs.CarParams.CarFw(brand="subaru", ecu=kind, address=addr, fwVersion=versions[0])
+          for (kind, addr, _), versions in FW_VERSIONS[platform].items()]
+    fingerprint = gen_empty_fingerprint()
+    fingerprint[0][0x228] = 8
+    self.cp = CarInterface.get_params(platform, fingerprint, fw, False, False, False)
+    self.cp.carFw, self.cp.fingerprintSource = fw, "fw"
+    self.ci = CarInterface(self.cp)
+    self.ci.update([])
+    self.pack = CANPacker(DBC[platform][Bus.pt]).make_can_msg
+    self.now = 0
+
+  def batch(self, *, main=False, pulse=False, acc=False, gear=3, extra=None, skip=None):
+    self.now += 50_000_000
+    values = {
+      "WRX_Cruise_Status": {"Cruise_On": main, "Cruise_Cancel": pulse},
+      "ES_Status": {"Cruise_Activated": acc},
+      "ES_Distance": {"Cruise_Cancel": pulse},
+      "ES_DashStatus": {"Cruise_On": True},
+      "WRX_Direction": {f"State_{i}": 1 for i in range(1, 5)},
+      "Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 72),
+      "Throttle": {"Engine_RPM": 2000},
+      "Cruise_Status": {"WRX_Gear_Indicator": gear},
+    }
+    for name, changes in (extra or {}).items():
+      values.setdefault(name, {}).update(changes)
+    messages = [(s.name, p.bus) for p in self.ci.can_parsers.values() for s in p.message_states.values()]
+    messages.append(("WRX_Cruise_Status", CanBus.alt))
+    return self.now, [self.pack(name, bus, values.get(name, {})) for name, bus in messages if name != skip]
+
+  def test_main_qualification_preserves_acc(self):
+    for main, pulse, acc, expected in ((True, False, False, False), (False, False, False, False), (True, True, False, False),
+                                       (True, False, False, True), (True, False, True, True), (False, False, False, False)):
+      cs = self.ci.update([self.batch(main=main, pulse=pulse, acc=acc)])
+      self.assertEqual(cs.cruiseState.wrxMainQualified, expected)
+      self.assertTrue(cs.cruiseState.available)
+      self.assertEqual(cs.cruiseState.enabled, acc)
+      self.assertFalse(cs.blockPcmEnable)
+      self.assertEqual(cs.gearShifter, structs.CarState.GearShifter.drive if acc else structs.CarState.GearShifter.unknown)
+    self.assertNotIn("WRX_Cruise_Status", self.ci.can_parsers[Bus.alt].vl)
+
+  def test_gear_independent_of_acc(self):
+    for gear in range(8):
+      cs = self.ci.update([self.batch(gear=gear)])
+      self.assertEqual(cs.wrxStandbyDrive, 1 <= gear <= 6)
+      self.assertEqual(cs.gearShifter, structs.CarState.GearShifter.unknown)
+
+  def test_transient_gear_veto(self):
+    for veto in ({"Throttle": {"Engine_RPM": 0}}, {"Throttle": {"Neutral": True}}, {"BodyInfo": {"WRX_Reverse": True}},
+                 {"BSD_RCTA": {"WRX_Reverse": True}}, {"WRX_Direction": {"State_4": 3}}, {"Cruise_Status": {"WRX_Gear_Indicator": 0}},
+                 {"Cruise_Status": {"Clutch_Depressed": True}}, {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 0)}):
+      with self.subTest(veto=veto):
+        self.assertFalse(self.ci.update([self.batch(extra=veto), self.batch()]).wrxStandbyDrive)
+        self.assertTrue(self.ci.update([self.batch()]).wrxStandbyDrive)
+
+  def test_corrupt_gear_does_not_reuse_last_value(self):
+    self.assertTrue(self.ci.update([self.batch()]).wrxStandbyDrive)
+    stamp, frames = self.batch()
+    addr = self.ci.can_parsers[Bus.alt].dbc.name_to_msg["Cruise_Status"].address
+    damaged = [(a, bytes([d[0] ^ 1]) + d[1:] if a == addr else d, b) for a, d, b in frames]
+    self.assertFalse(self.ci.update([(stamp, damaged)]).wrxStandbyDrive)
+
+  def test_missing_main_does_not_invalidate_acc(self):
+    self.ci.update([self.batch(), self.batch(main=True, pulse=True)])
+    self.assertTrue(self.ci.update([self.batch(main=True)]).cruiseState.wrxMainQualified)
+    for _ in range(5):
+      cs = self.ci.update([self.batch(main=True, acc=True, skip="WRX_Cruise_Status")])
+    self.assertFalse(cs.cruiseState.wrxMainQualified)
+    self.assertTrue(cs.canValid and cs.cruiseState.available and cs.cruiseState.enabled)
+    self.assertFalse(cs.blockPcmEnable)
+
+  def test_timeout_and_profile(self):
+    self.ci.update([self.batch()])
+    self.ci.update([self.batch(main=True, pulse=True)])
+    cs = self.ci.update([self.batch(main=True)])
+    self.assertTrue(cs.wrxStandbyDrive and cs.cruiseState.wrxMainQualified)
+    for _ in range(4):
+      cs = self.ci.update([self.batch(main=True, skip="Throttle")])
+    self.assertFalse(cs.wrxStandbyDrive or cs.cruiseState.wrxMainQualified)
+    self.cp.fuzzyFingerprint = True
+    self.ci = CarInterface(self.cp)
+    self.ci.update([])
+    cs = self.ci.update([self.batch(), self.batch(main=True, pulse=True), self.batch(main=True)])
+    self.assertFalse(cs.wrxStandbyDrive or cs.cruiseState.wrxMainQualified)
+
+
 class TestSubaruAngleLimits(unittest.TestCase):
   def setUp(self):
     cp = get_safety_CP()

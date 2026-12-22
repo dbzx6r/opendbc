@@ -1,4 +1,4 @@
-from opendbc.car import Bus, get_safety_config, structs, uds
+from opendbc.car import Bus, gen_empty_fingerprint, get_safety_config, structs, uds
 from opendbc.car.can_definitions import CanData
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.disable_ecu import disable_ecu
@@ -8,6 +8,7 @@ from opendbc.car.subaru.carcontroller import CarController
 from opendbc.car.subaru.carstate import CarState
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.values import CAR, GLOBAL_ES_ADDR, CanBus, SubaruFlags, SubaruSafetyFlags, wrx_shift_in_progress
+from opendbc.car.subaru.wrx_cruise import WrxCruiseSwitch, wrx_standby_drive
 
 
 class CarInterface(CarInterfaceBase):
@@ -19,6 +20,13 @@ class CarInterface(CarInterfaceBase):
     self.wrx_acc_armed = False
     self.wrx_shift_start = None
     self.wrx_clutch_release = None
+    self.wrx_main_switch = None
+    if (CP.carFingerprint == CAR.SUBARU_WRX_2024 and not CP.passive and not CP.dashcamOnly and not CP.openpilotLongitudinalControl and
+        not CP.flags & SubaruFlags.DISABLE_EYESIGHT and CP.steerControlType == structs.CarParams.SteerControlType.angle and
+        CP.transmissionType == structs.CarParams.TransmissionType.manual and CP.flags & SubaruFlags.MANUAL and
+        CP.fingerprintSource == structs.CarParams.FingerprintSource.fw and not CP.fuzzyFingerprint and
+        not CarInterface.get_params(CP.carFingerprint, gen_empty_fingerprint(), CP.carFw, False, False, False).dashcamOnly):
+      self.wrx_main_switch = WrxCruiseSwitch()
 
   def _wrx_shift_valid(self, prev: structs.CarState, cs: structs.CarState, now: int) -> bool:
     # Only called for an existing ACC session. Both presses of a double
@@ -172,6 +180,15 @@ class CarInterface(CarInterfaceBase):
       now = can_packets[-1][0] if can_packets else 0
       fresh = all(t > 0 and 0 <= now - t <= 150_000_000 for t in stamps)
       valid = ret.canValid and not ret.canTimeout and fresh
+      # Keep the separate main-switch decoder out of stock parser validity and ACC engagement.
+      if self.wrx_main_switch is not None:
+        if not can_packets:
+          self.wrx_main_switch.reset()
+        for stamp, frames in can_packets:
+          self.wrx_main_switch.update(stamp, frames, valid)
+        ret.cruiseState.wrxMainQualified = self.wrx_main_switch.main_available
+        ret.wrxStandbyDrive = valid and wrx_standby_drive(ret, pt, alt, bool(self.CP.flags & SubaruFlags.HAS_BSM), can_packets)
+
       if reverse:
         ret.gearShifter = gear.reverse
       forward = not reverse and all(direction[f"State_{i}"] == 1 for i in range(1, 5))
