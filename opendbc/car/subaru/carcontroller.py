@@ -42,6 +42,9 @@ class CarController(CarControllerBase):
       self.VM = VehicleModel(get_safety_CP())
       self.angle_filter = FirstOrderFilter(0.0, 0.3, DT_CTRL)
 
+  def _wrx_cruise_allowed(self, cs):
+    return cs.cruiseState.enabled and cs.cruiseState.available and not cs.brakePressed
+
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
     hud_control = CC.hudControl
@@ -59,7 +62,7 @@ class CarController(CarControllerBase):
       # steering with the clutch up in neutral, even on a stale command.
       clutch_down = CS.out.carNotReady and wrx_shift_in_progress(CS.out)
       lat_active = (lat_active and (forward or clutch_down) and
-                    CS.out.cruiseState.enabled and CS.out.cruiseState.available and not CS.out.brakePressed and
+                    self._wrx_cruise_allowed(CS.out) and
                     not CS.out.accFaulted and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent and
                     not CS.out.blockPcmEnable and CS.out.canValid and not CS.out.canTimeout)
     if self.CP.flags & SubaruFlags.MANUAL:

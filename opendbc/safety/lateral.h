@@ -214,18 +214,18 @@ static bool steer_angle_cmd_inactive_check(int desired_angle, int max_angle) {
 }
 
 // Shared safety checks for angle-based steering commands, after the limit checks
-static bool steer_angle_cmd_common_checks(bool limit_violation, int desired_angle, bool steer_control_enabled, int max_angle) {
+static bool steer_angle_cmd_common_checks(bool limit_violation, int desired_angle, bool steer_control_enabled, int max_angle, bool lateral_allowed) {
   safety.desired_angle_last = desired_angle;
 
   // Angle should be close to current angle while not steering
   const bool inactive_angle_violation = !steer_control_enabled && steer_angle_cmd_inactive_check(desired_angle, max_angle);
 
   // No angle control allowed when controls are not allowed
-  const bool controls_violation = !safety.controls_allowed && steer_control_enabled;
+  const bool controls_violation = !lateral_allowed && steer_control_enabled;
   const bool violation = limit_violation || inactive_angle_violation || controls_violation;
 
   // reset to current angle if either controls is not allowed or there's a violation
-  if (violation || !safety.controls_allowed) {
+  if (violation || !lateral_allowed) {
     safety.desired_angle_last = safety_clamp_int(safety.angle_meas.values[0], -max_angle, max_angle);
   }
 
@@ -253,7 +253,7 @@ static bool steer_angle_cmd_checks(int desired_angle, bool steer_control_enabled
     // check for violation;
     violation = safety_max_limit_check(desired_angle, highest_desired_angle, lowest_desired_angle);
   }
-  return steer_angle_cmd_common_checks(violation, desired_angle, steer_control_enabled, limits.max_angle);
+  return steer_angle_cmd_common_checks(violation, desired_angle, steer_control_enabled, limits.max_angle, safety.controls_allowed);
 }
 
 // Safety checks for curvature-based steering commands
@@ -365,8 +365,8 @@ static float get_angle_from_curvature(const float curvature, const float curvatu
   return curvature * params.steer_ratio / curvature_factor * RAD_TO_DEG;
 }
 
-static bool steer_angle_cmd_checks_vm(int desired_angle, bool steer_control_enabled, const AngleSteeringLimits limits,
-                               const AngleSteeringParams params) {
+static bool steer_angle_cmd_checks_vm_allowed(int desired_angle, bool steer_control_enabled, const AngleSteeringLimits limits,
+                               const AngleSteeringParams params, bool lateral_allowed) {
   // This check uses a simple vehicle model to allow for constant lateral acceleration and jerk limits across all speeds.
   // TODO: remove the inaccurate breakpoint angle limiting function above and always use this one
 
@@ -380,7 +380,7 @@ static bool steer_angle_cmd_checks_vm(int desired_angle, bool steer_control_enab
 
   bool violation = false;
 
-  if (safety.controls_allowed && steer_control_enabled) {
+  if (lateral_allowed && steer_control_enabled) {
     // *** ISO lateral jerk limit ***
     // calculate maximum angle rate per second
     const float max_curvature_rate_sec = MAX_LATERAL_JERK / (fudged_speed * fudged_speed);
@@ -407,7 +407,12 @@ static bool steer_angle_cmd_checks_vm(int desired_angle, bool steer_control_enab
     const bool rt_violation = rt_angle_rate_limit_check(limits);
     violation = rate_violation || lateral_accel_violation || rt_violation;
   }
-  return steer_angle_cmd_common_checks(violation, desired_angle, steer_control_enabled, limits.max_angle);
+  return steer_angle_cmd_common_checks(violation, desired_angle, steer_control_enabled, limits.max_angle, lateral_allowed);
+}
+
+static bool steer_angle_cmd_checks_vm(int desired_angle, bool steer_control_enabled, const AngleSteeringLimits limits,
+                                      const AngleSteeringParams params) {
+  return steer_angle_cmd_checks_vm_allowed(desired_angle, steer_control_enabled, limits, params, safety.controls_allowed);
 }
 
 #endif  // SAFETY_LATERAL_H

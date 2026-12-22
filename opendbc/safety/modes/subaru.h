@@ -71,6 +71,8 @@ static uint32_t subaru_compute_checksum(const CANPacket_t *msg) {
   return checksum;
 }
 
+#include "opendbc/safety/modes/subaru_wrx.h"
+
 static void subaru_rx_hook(const CANPacket_t *msg) {
   const unsigned int alt_main_bus = safety_setup.subaru_gen2 ? SUBARU_ALT_BUS : SUBARU_MAIN_BUS;
 
@@ -152,7 +154,11 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     int desired_angle = -1 * to_signed(GET_BYTES_LE(msg, 5, 3) & 0x1FFFFU, 17);
     bool lkas_request = GET_BIT(msg, 12U);
 
-    violation = steer_angle_cmd_checks_vm(desired_angle, lkas_request, SUBARU_ANGLE_STEERING_LIMITS, SUBARU_STEERING_PARAMS);
+    const bool lateral_allowed = safety.m_mads_state.system_enabled ? wrx_lateral_allowed() : safety.controls_allowed;
+    violation = steer_angle_cmd_checks_vm_allowed(desired_angle, lkas_request, SUBARU_ANGLE_STEERING_LIMITS, SUBARU_STEERING_PARAMS, lateral_allowed);
+    if (safety.m_mads_state.system_enabled) {
+      safety.wrx_request_prev = lkas_request && !violation;
+    }
   }
 
   // torque steer cmd checks

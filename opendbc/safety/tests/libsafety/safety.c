@@ -22,6 +22,61 @@ uint32_t microsecond_timer_get(void) {
 #include "opendbc/safety/safety.h"
 #include "opendbc/safety/ignition.h"
 
+// PC fixture only. No device command selects this policy. Configure inputs
+// on a fresh angle profile and let both safety copies derive their own grant.
+static void wrx_configure_copy(int mode, bool bsd) {
+  static const RxCheck rx[] = {
+    SUBARU_COMMON_RX_CHECKS(SUBARU_ALT_BUS, MSG_SUBARU_ES_Status)
+    {.msg = {{MSG_SUBARU_Steering_2, 0, 8, 50U, .max_counter = 15U, .ignore_quality_flag = true}}},
+    {.msg = {{MSG_SUBARU_ES_Distance, 1, 8, 20U, .max_counter = 15U, .ignore_quality_flag = true}}},
+    {.msg = {{0x22CU, 1, 8, 20U, .max_counter = 15U, .ignore_quality_flag = true}}},
+    {.msg = {{MSG_SUBARU_ES_LKAS_ANGLE, 2, 8, 50U, .max_counter = 15U, .ignore_quality_flag = true}}},
+    {.msg = {{MSG_SUBARU_ES_DashStatus, 2, 8, 10U, .max_counter = 15U, .ignore_quality_flag = true}}},
+    {.msg = {{MSG_SUBARU_ES_LKAS_State, 2, 8, 10U, .max_counter = 15U, .ignore_quality_flag = true}}},
+    {.msg = {{0x241U, 1, 8, 20U, .max_counter = 15U, .ignore_quality_flag = true}}},
+    {.msg = {{0x22DU, 1, 8, 20U, .max_counter = 15U, .ignore_quality_flag = true}}},
+    {.msg = {{0x3ACU, 0, 8, 10U, .max_counter = 15U, .ignore_quality_flag = true}}},
+    {.msg = {{0x220U, 1, 8, 20U, .max_counter = 15U, .ignore_quality_flag = true}}},
+    {.msg = {{0x228U, 0, 8, 17U, .max_counter = 15U, .ignore_quality_flag = true}}},
+  };
+  SET_RX_CHECKS(rx, safety_setup.current_safety_config);
+  if (!bsd) {
+    safety_setup.current_safety_config.rx_checks_len--;
+  }
+  safety.mads_button_press = MADS_BUTTON_UNAVAILABLE;
+  mads_set_alternative_experience(&mode);
+}
+
+bool wrx_mads_init(int mode, bool bsd) {
+  if ((mode != ALT_EXP_ENABLE_MADS) && (mode != (ALT_EXP_ENABLE_MADS | ALT_EXP_MADS_PAUSE_LATERAL_ON_BRAKE)) &&
+      (mode != (ALT_EXP_ENABLE_MADS | ALT_EXP_MADS_DISENGAGE_LATERAL_ON_BRAKE))) {
+    return false;
+  }
+  if ((safety_setup.current_safety_mode != SAFETY_SUBARU) || !safety_setup.subaru_lkas_angle ||
+      (safety_setup.current_safety_param != 9U) || safety.m_mads_state.system_enabled || !safety_states_equal()) {
+    return false;
+  }
+  for (int i = 0; i < safety_setup.current_safety_config.rx_checks_len; i++) {
+    if (safety.rx_status[i].msg_seen) {
+      return false;
+    }
+  }
+  safety_alternative_experience(mode);
+  current_copy = &safety_b;
+  wrx_configure_copy(mode, bsd);
+  current_copy = &safety_a;
+  wrx_configure_copy(mode, bsd);
+  return safety_states_equal();
+}
+
+bool get_controls_allowed_lateral(void) {
+  return safety_a.state.controls_allowed_lateral && safety_b.state.controls_allowed_lateral && !safety_redundancy_fault;
+}
+
+void safety_heartbeat_mads(bool engaged) {
+  SAFETY_SET(heartbeat_engaged_mads, engaged);
+}
+
 bool safety_config_valid() {
   if (safety_setup.current_safety_config.rx_checks_len <= 0) {
     printf("missing RX checks\n");

@@ -187,6 +187,10 @@ static bool rx_msg_safety_check(const CANPacket_t *msg,
 }
 
 static bool rx_hook_copy(const CANPacket_t *msg) {
+  // A late sample cannot silently refresh a lapsed independent grant.
+  if (safety.wrx_main_qualified && !wrx_inputs_fresh()) {
+    wrx_revoke();
+  }
   bool valid = rx_msg_safety_check(msg, &safety_setup.current_safety_config, safety_setup.current_hooks);
   bool whitelisted = get_addr_check_index(msg, safety_setup.current_safety_config.rx_checks, safety_setup.current_safety_config.rx_checks_len) != -1;
   if (valid && whitelisted) {
@@ -195,6 +199,9 @@ static bool rx_hook_copy(const CANPacket_t *msg) {
 
   // Handles gas, brake, and regen paddle
   generic_rx_checks();
+  if (safety.m_mads_state.system_enabled) {
+    wrx_mads_rx(msg, valid, whitelisted);
+  }
 
   // the relay malfunction hook runs on all incoming rx messages.
   // check all applicable tx msgs for liveness on sending bus.
@@ -288,9 +295,15 @@ static void tick_copy(void) {
   }
 
   safety.safety_rx_checks_invalid = rx_checks_invalid;
+  if (safety.m_mads_state.system_enabled && rx_checks_invalid) {
+    wrx_revoke();
+  }
 }
 
 static void heartbeat_check_copy(void) {
+  if (safety.m_mads_state.system_enabled) {
+    mads_heartbeat_engaged_check();
+  }
   // exit controls allowed if unused by openpilot for a few seconds
   if (safety.controls_allowed && !safety.heartbeat_engaged) {
     safety.heartbeat_engaged_mismatches += 1U;

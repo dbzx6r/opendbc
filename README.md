@@ -1,6 +1,11 @@
 <div align="center" style="text-align: center;">
 
 <h1>opendbc</h1>
+
+This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use.
+[The sunnypilot MADS files](opendbc/safety/sunnypilot/LICENSE.md) are from sunnypilot/opendbc at 4cae2ae.
+This software is licensed under a custom license requiring permission for use.
+
 <p>
   <b>opendbc is a Python API for your car.</b>
   <br>

@@ -1,0 +1,217 @@
+#pragma once
+
+#include "opendbc/safety/sunnypilot/mads.h"
+
+typedef enum {
+  WRX_NO_CHANGE,
+  WRX_MAIN_ON,
+  WRX_MAIN_OFF,
+  WRX_ACC_TO_STANDBY,
+  WRX_MAIN_ON_RELEASE,
+} WrxCruiseOutcome;
+
+// The three cruise frames share a counter. A cancel bit by itself is
+// ambiguous, including on an ordinary main-on press.
+static WrxCruiseOutcome subaru_wrx_cycle(WrxCruiseMonitor *state, uint32_t now_us) {
+  WrxCruiseOutcome outcome = WRX_NO_CHANGE;
+  if (!state->previous_valid || !state->main_pulse) {
+    state->pending = false;
+  } else if (!state->previous_pulse) {
+    state->pending = true;
+  } else {
+    // Continue the same pulse.
+  }
+  if (state->pending && ((state->main_on != state->previous_main) || (state->acc != state->previous_acc))) {
+    state->pending = false;
+    if (!state->previous_acc && !state->acc) {
+      outcome = state->main_on ? WRX_MAIN_ON : WRX_MAIN_OFF;
+    } else if (state->previous_acc && state->main_on) {
+      // ACC implies main. With main still on, the change above is the
+      // ACC falling edge. An inconsistent (ACC && !main) was rejected.
+      outcome = WRX_ACC_TO_STANDBY;
+    } else {
+      // An ACC rise cannot act as a main switch.
+    }
+  }
+  if (outcome == WRX_MAIN_ON) {
+    state->main_on_held = true;
+  } else if (!state->main_on || state->acc) {
+    state->main_on_held = false;
+  } else if (state->main_on_held && !state->main_pulse) {
+    outcome = WRX_MAIN_ON_RELEASE;
+    state->main_on_held = false;
+  } else {
+    // No new switch edge.
+  }
+  state->stamp = now_us;
+  state->seen = 0U;
+  state->previous_main = state->main_on;
+  state->previous_acc = state->acc;
+  state->previous_pulse = state->main_pulse;
+  state->previous_valid = true;
+  return outcome;
+}
+
+static WrxCruiseOutcome subaru_wrx_cruise_frame(WrxCruiseMonitor *state, const CANPacket_t *msg, uint32_t now_us) {
+  WrxCruiseOutcome outcome = WRX_NO_CHANGE;
+  if ((now_us - state->stamp) > 150000U) {
+    *state = (WrxCruiseMonitor){0};
+  }
+  const uint8_t part = (msg->addr == 0x22CU) ? 1U : (msg->addr == 0x222U) ? 2U : (msg->addr == MSG_SUBARU_ES_Distance) ? 4U : 0U;
+  if ((part != 0U) && (msg->bus == SUBARU_ALT_BUS) && !msg->returned && !msg->rejected && !msg->extended) {
+    const uint8_t counter = subaru_get_counter(msg);
+    if ((state->seen != 0U) && (counter != state->counter)) {
+      // Discard the incomplete cycle but retain this first new sample.
+      *state = (WrxCruiseMonitor){0};
+    }
+    if ((GET_LEN(msg) != 8U) || (subaru_get_checksum(msg) != subaru_compute_checksum(msg)) ||
+        GET_BIT(msg, 15U) || ((state->seen & part) != 0U)) {
+      *state = (WrxCruiseMonitor){0};
+    } else {
+      if (state->seen == 0U) {
+        if (counter != ((state->counter + 1U) & 0xFU)) {
+          *state = (WrxCruiseMonitor){0};
+        }
+        if (!state->previous_valid) {
+          state->stamp = now_us;
+        }
+        state->counter = counter;
+      }
+      if (part == 1U) {
+        state->main_on = GET_BIT(msg, 13U);
+        state->main_pulse = GET_BIT(msg, 56U);
+      } else if (part == 2U) {
+        state->acc = GET_BIT(msg, 29U);
+      } else {
+        state->distance_pulse = GET_BIT(msg, 56U);
+      }
+      state->seen |= part;
+      if (state->seen == 7U) {
+        if ((state->main_pulse != state->distance_pulse) || (state->acc && !state->main_on)) {
+          *state = (WrxCruiseMonitor){0};
+        } else {
+          outcome = subaru_wrx_cycle(state, now_us);
+        }
+      }
+    }
+  }
+  return outcome;
+}
+
+// The WRX observes main on 0x22C. Never use this edge to enter ACC.
+static void wrx_revoke(void) {
+  safety.wrx_main_qualified = false;
+  safety.wrx_request_prev = false;
+  safety.wrx_cruise = (WrxCruiseMonitor){0};
+  mads_exit_controls(MADS_DISENGAGE_REASON_LAG);
+  safety.m_mads_state.controls_requested_lateral = false;
+  mads_state_update(safety.vehicle_moving, false, false, safety.brake_pressed, false);
+}
+
+static bool wrx_inputs_fresh(void) {
+  bool fresh = !safety.safety_rx_checks_invalid && !safety.relay_malfunction && !safety_redundancy_fault;
+  for (int i = 0; i < safety_setup.current_safety_config.rx_checks_len; i++) {
+    const RxStatus *s = &safety.rx_status[i];
+    fresh = fresh && s->msg_seen && s->valid_checksum && s->valid_quality_flag && !s->lagging &&
+            (s->wrong_counters == 0) && (safety_get_ts_elapsed(safety_ts, s->last_timestamp) <= 150000U);
+  }
+  return fresh;
+}
+
+static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
+  // The common RX hook does not dispatch malformed lengths.
+  if (!whitelisted) {
+    for (int i = 0; i < safety_setup.current_safety_config.rx_checks_len; i++) {
+      const CanMsgCheck *check = &safety_setup.current_safety_config.rx_checks[i].msg[0];
+      if (msg_matches(msg, check->addr, check->bus)) {
+        wrx_revoke();
+      }
+    }
+    return;
+  }
+  if (!valid || msg->returned || msg->rejected || msg->extended) {
+    wrx_revoke();
+    return;
+  }
+
+  // Each inhibit is cleared only by a good sample of the same signal.
+  bool inhibit = false;
+  if (msg->addr == MSG_SUBARU_Steering_Torque) {
+    const int torque = safety.torque_driver.values[0];
+    inhibit = (torque > 80) || (torque < -80) || GET_BIT(msg, 12U) || GET_BIT(msg, 28U) || GET_BIT(msg, 29U);
+  } else if (msg->addr == MSG_SUBARU_Throttle) {
+    inhibit = (GET_BYTES_LE(msg, 2, 2) & 0x1FFFU) == 0U;
+    safety.wrx_neutral = GET_BIT(msg, 31U);
+  } else if (msg->addr == 0x241U) {
+    safety.wrx_clutch = GET_BIT(msg, 47U);
+    const uint32_t gear = (msg->data[4] >> 3U) & 7U;
+    safety.wrx_gear = (gear >= 1U) && (gear <= 6U);
+    inhibit = gear == 7U;
+  } else if (msg->addr == 0x22DU) {
+    inhibit = (GET_BYTES_LE(msg, 4, 4) & 0x0C0C0C0CU) != 0x04040404U;
+  } else if (msg->addr == 0x3ACU) {
+    inhibit = GET_BIT(msg, 52U);
+  } else if (msg->addr == 0x228U) {
+    inhibit = GET_BIT(msg, 16U);
+  } else if (msg->addr == 0x220U) {
+    inhibit = (msg->data[4] & 0xFU) != 0U;
+  } else if (msg->addr == MSG_SUBARU_ES_DashStatus) {
+    inhibit = GET_BIT(msg, 48U) || GET_BIT(msg, 32U);
+    safety.wrx_dashboard = GET_BIT(msg, 49U) && GET_BIT(msg, 50U);
+  } else if (msg->addr == MSG_SUBARU_ES_LKAS_State) {
+    inhibit = (msg->data[2] & 0xCU) != 0U;
+  } else if (msg->addr == MSG_SUBARU_ES_LKAS_ANGLE) {
+    inhibit = GET_BIT(msg, 12U);
+  } else {
+    // The cruise cycle is validated below.
+  }
+  for (int i = 0; i < safety_setup.current_safety_config.rx_checks_len; i++) {
+    if (msg->addr == safety_setup.current_safety_config.rx_checks[i].msg[0].addr) {
+      const uint32_t mask = 1U << i;
+      safety.wrx_inhibits = (safety.wrx_inhibits & ~mask) | (inhibit ? mask : 0U);
+    }
+  }
+  if (!wrx_inputs_fresh() || (safety.wrx_inhibits != 0U)) {
+    wrx_revoke();
+    return;
+  }
+  if ((msg->addr == 0x22CU) || (msg->addr == MSG_SUBARU_ES_Status) || (msg->addr == MSG_SUBARU_ES_Distance)) {
+    const WrxCruiseOutcome edge = subaru_wrx_cruise_frame(&safety.wrx_cruise, msg, safety_ts);
+    const WrxCruiseMonitor *c = &safety.wrx_cruise;
+    if (!c->previous_valid || ((msg->addr == 0x22CU) && !c->main_on)) {
+      safety.wrx_main_qualified = false;
+    } else if ((edge == WRX_MAIN_ON_RELEASE) && !safety.brake_pressed) {
+      safety.wrx_main_qualified = true;
+    } else {
+      // Only a new, fully observed main-on release may start a session.
+    }
+    safety.wrx_cancel = c->main_pulse || c->distance_pulse;
+  }
+  const bool main = safety.wrx_main_qualified;
+  mads_state_update(safety.vehicle_moving, main, main && safety.controls_allowed, safety.brake_pressed, false);
+  // A held brake or concurrent inhibit cannot leave a deferred request.
+  if (!main || (safety.brake_pressed && safety.m_mads_state.disengage_lateral_on_brake)) {
+    if (main) {
+      mads_exit_controls(MADS_DISENGAGE_REASON_BRAKE);
+    }
+    safety.m_mads_state.controls_requested_lateral = false;
+  }
+}
+
+static bool wrx_lateral_allowed(void) {
+  if (!wrx_inputs_fresh()) {
+    wrx_revoke();
+    return false;
+  }
+  if ((safety.wrx_inhibits != 0U) || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
+    return false;
+  }
+  if (safety.wrx_cruise.acc) {
+    return safety.controls_allowed;
+  }
+  const bool brake_blocks = safety.brake_pressed && (!safety.wrx_request_prev ||
+                            safety.m_mads_state.disengage_lateral_on_brake || safety.m_mads_state.pause_lateral_on_brake);
+  const float min_speed = (safety.wrx_request_prev ? 16.0f : 20.0f) * 0.44704f;
+  return safety.wrx_main_qualified && safety.controls_allowed_lateral && safety.heartbeat_engaged_mads &&
+         safety.wrx_dashboard && !brake_blocks && !safety.wrx_neutral && safety.wrx_gear && !safety.wrx_clutch && (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= min_speed);
+}

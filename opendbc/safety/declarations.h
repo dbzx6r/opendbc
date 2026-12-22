@@ -5,6 +5,23 @@
 #include <stdbool.h>
 
 #include "opendbc/safety/can.h"
+#include "opendbc/safety/sunnypilot/mads_declarations.h"
+
+typedef struct {
+  uint32_t stamp;
+  uint8_t counter;
+  uint8_t seen;
+  bool main_on;
+  bool acc;
+  bool main_pulse;
+  bool distance_pulse;
+  bool previous_valid;
+  bool previous_main;
+  bool previous_acc;
+  bool previous_pulse;
+  bool pending;
+  bool main_on_held;
+} WrxCruiseMonitor;
 
 // from cereal.car.CarParams.SafetyModel
 #define SAFETY_SILENT 0U
@@ -72,7 +89,7 @@
 
 #define MAX_ADDR_CHECK_MSGS 3U
 // max number of RX checks in a safety config; their dynamic state is shared by all safety modes
-#define MAX_RX_CHECKS 12U
+#define MAX_RX_CHECKS 16U
 #define MAX_SAMPLE_VALS 6
 // used to represent floating point vehicle speed in a sample_t
 #define VEHICLE_SPEED_FACTOR 1000.0f
@@ -341,6 +358,22 @@ typedef struct {
   bool volkswagen_resume_button_prev;
   bool volkswagen_brake_pedal_switch;
   bool volkswagen_brake_pressure_detected;
+
+  // MADS, see sunnypilot/mads.h
+  ButtonState mads_button_press;
+  MADSState m_mads_state;
+  bool controls_allowed_lateral;
+  bool heartbeat_engaged_mads;                 // MADS enabled, passed in heartbeat USB command
+  uint32_t heartbeat_engaged_mads_mismatches;  // count of mismatches between heartbeat_engaged_mads and controls_allowed_lateral
+  WrxCruiseMonitor wrx_cruise;
+  bool wrx_main_qualified;
+  bool wrx_cancel;
+  bool wrx_request_prev;
+  bool wrx_dashboard;
+  bool wrx_clutch;
+  bool wrx_gear;
+  bool wrx_neutral;
+  uint32_t wrx_inhibits;
 } SafetyState;
 
 typedef struct {
