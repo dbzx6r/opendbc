@@ -11,6 +11,10 @@ from opendbc.car.subaru.wrx_cruise import WRX_INPUT_TIMEOUT_NS, WrxCruiseSwitch,
 
 Gear = structs.CarState.GearShifter
 
+# pandad reports bus 0 submissions and rejections on separate virtual buses.
+WRX_ANGLE_RETURNED = 0x80
+WRX_ANGLE_REJECTED = 0xC0
+
 
 # Index matches sunnypilot MadsSteeringMode. Require an exact match,
 # including the brake policy, on both sides of the host/Panda boundary.
@@ -52,6 +56,7 @@ class WrxMadsInterface(CarInterface):
     self._oldest = self._now = 0
     self._clear = False
     self._override_pending = False
+    self._angle_rejected = False
     self._last_withdrawal = 0
     self._last_source = 0
 
@@ -80,6 +85,16 @@ class WrxMadsInterface(CarInterface):
     # The stock parser can ignore a malformed frame and retain the old value.
     for _, frames in can_packets:
       for addr, data, bus in frames:
+        # Panda can require an inactive frame after cancellation even while
+        # the session remains authorized. Keep sending measured-angle withdrawals
+        # at the normal cadence until one is submitted. Only Panda knows if it
+        # was later cancelled and still checks every subsequent request.
+        if addr == 0x124:
+          if bus == WRX_ANGLE_REJECTED:
+            self._angle_rejected = True
+          elif (self._angle_rejected and bus == WRX_ANGLE_RETURNED and len(data) == 8 and
+                not (data[1] & 0x10) and data[0] == subaru_checksum(addr, None, bytearray(data))):
+            self._angle_rejected = False
         if any(bus == p.bus and addr in p.addresses for p, _ in required):
           healthy &= len(data) == 8 and data[0] == subaru_checksum(addr, None, bytearray(data))
 
@@ -131,7 +146,7 @@ class WrxMadsInterface(CarInterface):
     cs = self.CS.out
     now = self._now if now_nanos is None else now_nanos
     fresh = self._now <= now <= self._oldest + WRX_INPUT_TIMEOUT_NS
-    self.CC.inhibited = cs.steeringPressed or self._override_pending or not self._clear or not fresh
+    self.CC.inhibited = cs.steeringPressed or self._override_pending or self._angle_rejected or not self._clear or not fresh
     independent = (self.mads_active and self.lateral_allowed and c.latActive and not c.longActive and not c.cruiseControl.cancel and
                    not self.CC.inhibited and not cs.blockPcmEnable and cs.cruiseState.available and self.brake_mode in (0, 1, 2))
     new_source = self._last_source < c.wrxMadsMonoTime <= now
