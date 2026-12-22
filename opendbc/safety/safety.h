@@ -455,6 +455,17 @@ void safety_heartbeat(bool engaged) {
   safety_b.state.heartbeat_engaged = engaged;
 }
 
+// Host engagement is an input to the existing mismatch check, never a grant.
+void safety_heartbeat_mads(bool engaged) {
+  safety_a.state.heartbeat_engaged_mads = engaged;
+  safety_b.state.heartbeat_engaged_mads = engaged;
+}
+
+// Report the independent session. A particular TX still has to pass the hooks.
+bool safety_controls_allowed_mads(void) {
+  return safety_a.state.controls_allowed_lateral && safety_b.state.controls_allowed_lateral && !safety_redundancy_fault;
+}
+
 void safety_alternative_experience(int alt_exp) {
   safety_a.setup.alternative_experience = alt_exp;
   safety_b.setup.alternative_experience = alt_exp;

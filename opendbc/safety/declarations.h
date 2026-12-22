@@ -266,6 +266,8 @@ uint32_t microsecond_timer_get(void);
 
 void safety_tick(void);
 void safety_heartbeat(bool engaged);
+void safety_heartbeat_mads(bool engaged);
+bool safety_controls_allowed_mads(void);
 void safety_heartbeat_check(void);
 void safety_alternative_experience(int alt_exp);
 

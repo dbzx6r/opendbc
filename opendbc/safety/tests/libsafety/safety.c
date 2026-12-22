@@ -70,11 +70,7 @@ bool wrx_mads_init(int mode, bool bsd) {
 }
 
 bool get_controls_allowed_lateral(void) {
-  return safety_a.state.controls_allowed_lateral && safety_b.state.controls_allowed_lateral && !safety_redundancy_fault;
-}
-
-void safety_heartbeat_mads(bool engaged) {
-  SAFETY_SET(heartbeat_engaged_mads, engaged);
+  return safety_controls_allowed_mads();
 }
 
 bool safety_config_valid() {
