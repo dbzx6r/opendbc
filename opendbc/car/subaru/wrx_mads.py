@@ -18,6 +18,12 @@ WRX_MADS_MODES = (ALT.ENABLE_MADS, ALT.ENABLE_MADS | ALT.MADS_PAUSE_LATERAL_ON_B
                   ALT.ENABLE_MADS | ALT.MADS_DISENGAGE_LATERAL_ON_BRAKE)
 
 
+def wrx_mads_param(cp):
+  # Stock angle parameter 9 is shared with the 2026. The independent
+  # profile additionally identifies the validated reverse-signal set.
+  return 0x109 if cp.flags & SubaruFlags.HAS_BSM else 0x209
+
+
 class _WrxMadsController(CarController):
   standby = False
   inhibited = True
@@ -36,7 +42,7 @@ class WrxMadsInterface(CarInterface):
   def __init__(self, CP):
     super().__init__(CP)
     if (self.wrx_main_switch is None or CP.alternativeExperience not in WRX_MADS_MODES or len(CP.safetyConfigs) != 1 or
-        CP.safetyConfigs[0].safetyModel != structs.CarParams.SafetyModel.subaru or CP.safetyConfigs[0].safetyParam != 9):
+        CP.safetyConfigs[0].safetyModel != structs.CarParams.SafetyModel.subaru or CP.safetyConfigs[0].safetyParam != wrx_mads_param(CP)):
       raise ValueError("Expected the exact stock 2024 WRX 6MT firmware profile")
     self.switch = WrxCruiseSwitch()
     self.camera = CANParser(DBC[CP.carFingerprint][Bus.pt], [("ES_LKAS_ANGLE", 50)], CanBus.camera)
