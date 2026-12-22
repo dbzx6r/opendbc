@@ -342,19 +342,19 @@ class TestWrxMadsStop(unittest.TestCase):
   def rx(self, name, bus, **values):
     self.assertTrue(self.safety.safety_rx_hook(self.pack(name, bus, values)))
 
-  def cycle(self, main=True, pulse=False, direction=(1, 1, 1, 1), moving=False, speed_kph=50):
+  def cycle(self, main=True, pulse=False, direction=(1, 1, 1, 1), moving=False, speed_kph=50, *, neutral=False, clutch=None, brake=False):
     self.time_us += 50000
     self.safety.set_timer(self.time_us)
-    self.rx("Throttle", 0, Engine_RPM=1200)
+    self.rx("Throttle", 0, Engine_RPM=1200, Neutral=neutral)
     self.rx("Steering_Torque", 0)
     self.rx("Steering_2", 0)
     self.rx("BodyInfo", 0)
     if self.bsd:
       self.rx("BSD_RCTA", 0)
     self.rx("Wheel_Speeds", 1, **dict.fromkeys(("FL", "FR", "RL", "RR"), speed_kph if moving else 0))
-    self.rx("Brake_Status", 1)
+    self.rx("Brake_Status", 1, Brake=brake)
     self.rx("ES_Brake", 1)
-    self.rx("Cruise_Status", 1, Clutch_Depressed=not moving, WRX_Gear_Indicator=2 if moving else 0)
+    self.rx("Cruise_Status", 1, Clutch_Depressed=not moving if clutch is None else clutch, WRX_Gear_Indicator=2 if moving else 0)
     self.rx("WRX_Direction", 1, **{f"State_{i}": v for i, v in enumerate(direction, 1)})
     self.rx("ES_LKAS_ANGLE", 2)
     self.rx("ES_LKAS_State", 2)
@@ -392,6 +392,48 @@ class TestWrxMadsStop(unittest.TestCase):
         self.assertFalse(self.request())
         self.cycle(moving=True)
         self.assertTrue(self.request())
+
+  def test_repeated_neutral_stops_with_clutch_release(self):
+    for bsd in (True, False):
+      with self.subTest(bsd=bsd):
+        self.stop(bsd=bsd)
+        for _ in range(5):
+          # At rest the direction bits can remain mixed through multiple
+          # clutch releases. Neutral is a separate switch on the throttle frame.
+          for clutch in (True, False, True, False, True):
+            self.cycle(direction=(1, 1, 3, 1), neutral=True, clutch=clutch, brake=True)
+            self.assertTrue(self.safety.safety_controls_allowed_mads())
+            self.assertFalse(self.request())
+            self.assertTrue(self.request(False))
+          self.cycle(direction=(1, 1, 3, 1))
+          self.cycle()
+          self.assertFalse(self.request())
+          self.cycle(moving=True, speed_kph=29)
+          self.assertFalse(self.request())
+          self.cycle(moving=True)
+          self.assertTrue(self.request())
+          self.cycle()
+          self.assertFalse(self.request())
+
+  def test_stopped_neutral_cannot_mask_withdrawal(self):
+    for name, bus, fields in (
+      ("Throttle", 0, {"Engine_RPM": 1200, "Neutral": 0}),
+      ("Cruise_Status", 1, {"WRX_Gear_Indicator": 1}),
+      ("BodyInfo", 0, {"WRX_Reverse": 1}), ("BSD_RCTA", 0, {"WRX_Reverse": 1}),
+      ("WRX_Cruise_Status", 1, {"Cruise_On": 0}), ("ES_Distance", 1, {"Cruise_Cancel": 1}),
+      ("ES_LKAS_ANGLE", 2, {"LKAS_Request": 1}), ("Steering_Torque", 0, {"Steer_Error_1": 1}),
+      *(("Wheel_Speeds", 1, {wheel: 0.057}) for wheel in ("FL", "FR", "RL", "RR")),
+    ):
+      with self.subTest(name=name, fields=fields):
+        self.stop()
+        self.cycle(direction=(1, 1, 3, 1), neutral=True, clutch=False)
+        self.assertTrue(self.safety.safety_controls_allowed_mads())
+        self.rx(name, bus, **fields)
+        self.assertFalse(self.safety.safety_a.state.wrx_main_qualified)
+        self.assertFalse(self.request())
+        self.cycle()
+        self.cycle(moving=True)
+        self.assertFalse(self.request())
 
   def test_forward_restart_requires_entry_speed(self):
     self.stop()
@@ -446,17 +488,21 @@ class TestWrxMadsStop(unittest.TestCase):
         self.assertFalse(self.request())
 
   def test_stale_or_lost_session_during_ambiguity(self):
-    for loss in ("stale", "heartbeat", "pause_brake", "disengage_brake"):
-      with self.subTest(loss=loss):
-        mode = {"pause_brake": ALT.MADS_PAUSE_LATERAL_ON_BRAKE, "disengage_brake": ALT.MADS_DISENGAGE_LATERAL_ON_BRAKE}.get(loss, 0)
-        self.stop(mode=ALT.ENABLE_MADS | mode)
-        if loss == "stale":
-          self.safety.set_timer(self.time_us + 150001)
-        if loss == "heartbeat":
-          self.safety.safety_heartbeat_mads(False)
-        self.rx("Brake_Status", 1, Brake=bool(mode))
-        self.assertFalse(self.safety.get_controls_allowed_lateral())
-        self.assertFalse(self.request())
+    for neutral in (False, True):
+      for loss in ("stale", "heartbeat", "pause_brake", "disengage_brake"):
+        with self.subTest(loss=loss, neutral=neutral):
+          mode = {"pause_brake": ALT.MADS_PAUSE_LATERAL_ON_BRAKE, "disengage_brake": ALT.MADS_DISENGAGE_LATERAL_ON_BRAKE}.get(loss, 0)
+          self.stop(mode=ALT.ENABLE_MADS | mode)
+          if neutral:
+            self.cycle(direction=(1, 1, 3, 1), neutral=True, clutch=False)
+            self.assertTrue(self.safety.safety_controls_allowed_mads())
+          if loss == "stale":
+            self.safety.set_timer(self.time_us + 150001)
+          if loss == "heartbeat":
+            self.safety.safety_heartbeat_mads(False)
+          self.rx("Brake_Status", 1, Brake=bool(mode))
+          self.assertFalse(self.safety.get_controls_allowed_lateral())
+          self.assertFalse(self.request())
 
 
 class TestSubaruReleaseSafety(unittest.TestCase):
