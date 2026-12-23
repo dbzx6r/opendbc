@@ -31,6 +31,7 @@ class CarController(CarControllerBase):
     super().__init__(dbc_names, CP)
     self.apply_torque_last = 0
     self.apply_angle_last = 0
+    self.last_angle_request = False
 
     self.cruise_button_prev = 0
     self.steer_rate_counter = 0
@@ -44,6 +45,9 @@ class CarController(CarControllerBase):
 
   def _wrx_cruise_allowed(self, cs, cc):
     return not cc.wrxMadsMonoTime and cs.cruiseState.enabled and cs.cruiseState.available and not cs.brakePressed
+
+  def _steer_due(self, lat_active):
+    return self.frame % self.p.STEER_STEP == 0
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -75,7 +79,7 @@ class CarController(CarControllerBase):
         # A rejected standby target must not seed the next ACC request.
         self.angle_filter.x = CS.out.steeringAngleDeg if CC.wrxMadsMonoTime else actuators.steeringAngleDeg
 
-    if (self.frame % self.p.STEER_STEP) == 0:
+    if self._steer_due(lat_active):
       if self.CP.flags & SubaruFlags.MANUAL:
         apply_angle = self.angle_filter.x
         # Use filtered speed to smooth changes in the dynamic angle limit.
@@ -86,6 +90,7 @@ class CarController(CarControllerBase):
           max_delta = min(get_max_angle_delta_vm(max(CS.out.vEgo, 1), self.VM, self.p), self.p.ANGLE_LIMITS.MAX_ANGLE_RATE)
           apply_angle = rate_limit(apply_angle, self.apply_angle_last, -max_delta, max_delta)
         self.apply_angle_last = apply_angle
+        self.last_angle_request = lat_active
         can_sends.append(subarucan.create_steering_control_angle(self.packer, self.apply_angle_last, lat_active))
       else:
         apply_torque = int(round(actuators.torque * self.p.STEER_MAX))
@@ -153,9 +158,9 @@ class CarController(CarControllerBase):
         can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,
                                                         self.CP.openpilotLongitudinalControl, CC.longActive, hud_control.leadVisible))
 
-        # The cluster's green steering indicator must follow the request,
-        # even when the ACC session spans a double-clutch pause.
-        lkas_enabled = lat_active if self.CP.carFingerprint == CAR.SUBARU_WRX_2024 else CC.enabled
+        # The WRX dashboard can update between steering ticks. Clear the
+        # indicator immediately, but only light it after an actual request.
+        lkas_enabled = (lat_active and self.last_angle_request) if self.CP.carFingerprint == CAR.SUBARU_WRX_2024 else CC.enabled
         can_sends.append(subarucan.create_es_lkas_state(self.packer, self.frame // 10, CS.es_lkas_state_msg, lkas_enabled, hud_control.visualAlert,
                                                         hud_control.leftLaneVisible, hud_control.rightLaneVisible,
                                                         hud_control.leftLaneDepart, hud_control.rightLaneDepart))

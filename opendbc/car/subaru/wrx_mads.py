@@ -31,6 +31,22 @@ def wrx_mads_param(cp):
 class _WrxMadsController(CarController):
   standby = False
   inhibited = True
+  _steer_phase = 0
+  camera_frame = -2
+  recovering = False
+
+  def _steer_due(self, lat_active):
+    if self.frame % self.p.STEER_STEP != self._steer_phase:
+      return False
+    if self.recovering:
+      self.recovering = False
+      # Only shift the first independent restart after an inactive echo.
+      # Waiting one tick moves the 50 Hz sender onto the camera's tick
+      # without advancing a request, delaying withdrawal or queuing a target.
+      if lat_active and self.standby and self.camera_frame == self.frame - 1:
+        self._steer_phase = (self.frame + 1) % self.p.STEER_STEP
+        return False
+    return True
 
   def _wrx_cruise_allowed(self, cs, cc):
     if self.inhibited:
@@ -63,7 +79,8 @@ class WrxMadsInterface(CarInterface):
   def update(self, can_packets):
     cs = super().update(can_packets)
     pt, alt, cam = (self.can_parsers[b] for b in (Bus.pt, Bus.alt, Bus.cam))
-    self.camera.update(can_packets)
+    if self.camera.update(can_packets):
+      self.CC.camera_frame = self.CC.frame
     now = can_packets[-1][0] if can_packets else 0
     healthy = cs.canValid and not cs.canTimeout and self.camera.can_valid
     main_clear = True
@@ -92,9 +109,11 @@ class WrxMadsInterface(CarInterface):
         if addr == 0x124:
           if bus == WRX_ANGLE_REJECTED:
             self._angle_rejected = True
-          elif (self._angle_rejected and bus == WRX_ANGLE_RETURNED and len(data) == 8 and
+            self.CC.recovering = False
+          elif (self._angle_rejected and not self.CC.last_angle_request and bus == WRX_ANGLE_RETURNED and len(data) == 8 and
                 not (data[1] & 0x10) and data[0] == subaru_checksum(addr, None, bytearray(data))):
             self._angle_rejected = False
+            self.CC.recovering = True
         if any(bus == p.bus and addr in p.addresses for p, _ in required):
           healthy &= len(data) == 8 and data[0] == subaru_checksum(addr, None, bytearray(data))
 
