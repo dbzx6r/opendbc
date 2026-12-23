@@ -53,10 +53,10 @@ class _WrxMadsController(CarController):
     # Inactive ticks during braking must not consume the timing adjustment.
     if self.recovering and lat_active:
       self.recovering = False
-      # Only shift the first independent restart after an inactive echo.
+      # Only shift the first eligible retry after an inactive echo.
       # Waiting one tick moves the 50 Hz sender onto the camera's tick
       # without advancing a request, delaying withdrawal or queuing a target.
-      if self.standby and self.camera_frame == self.frame - 1:
+      if self.camera_frame == self.frame - 1:
         self._steer_phase = (self.frame + 1) % self.p.STEER_STEP
         return False
     return True
@@ -86,6 +86,7 @@ class WrxMadsInterface(CarInterface):
     self._clear = False
     self._override_pending = False
     self._angle_rejected = False
+    self._retime_after_echo = False
     self._last_withdrawal = 0
     self._last_source = 0
     self.restart = Restart.WAIT
@@ -167,11 +168,13 @@ class WrxMadsInterface(CarInterface):
         if addr == 0x124:
           if bus == WRX_ANGLE_REJECTED:
             self._angle_rejected = True
+            self._retime_after_echo = True
             self.CC.recovering = False
           elif (self._angle_rejected and not self.CC.last_angle_request and bus == WRX_ANGLE_RETURNED and len(data) == 8 and
                 not (data[1] & 0x10) and data[0] == subaru_checksum(addr, None, bytearray(data))):
             self._angle_rejected = False
-            self.CC.recovering = True
+            self.CC.recovering = self._retime_after_echo
+            self._retime_after_echo = False
         if any(bus == p.bus and addr in p.addresses for p, _ in required):
           healthy &= len(data) == 8 and data[0] == subaru_checksum(addr, None, bytearray(data))
 
@@ -205,12 +208,16 @@ class WrxMadsInterface(CarInterface):
         # Missing or inconsistent decoded samples cannot qualify a restart.
         self.restart = Restart.WAIT
     minimum = self._standby_minimum(cs)
+    # A withdrawal is required even across a handoff. Only the owner
+    # that saw the rejection may adjust its first retry's timing.
+    if prev.cruiseState.enabled != cs.cruiseState.enabled or cs.steeringPressed or not self._clear:
+      self._retime_after_echo = self.CC.recovering = False
     if cs.cruiseState.enabled:
-      self.CC.recovering = False
       self._clear &= self.switch.acc_active_since(self._last_withdrawal)
       # Stock ACC owns both manual shift timers and the double-clutch gap.
       if cs.blockPcmEnable or not self._clear:
         self._holding = False
+        self._retime_after_echo = self.CC.recovering = False
       return cs
 
     cs.cruiseState.available = self.switch.main_available
@@ -231,8 +238,8 @@ class WrxMadsInterface(CarInterface):
                           cs.seatbeltUnlatched or cs.doorOpen or cs.espDisabled or cs.espActive or cs.parkingBrake)
     # Keep the timing adjustment through a brake-only wait, never across
     # a shift, override, main-off or fault. It carries no steering target.
-    if cs.blockPcmEnable or cs.steeringPressed:
-      self.CC.recovering = False
+    if cs.blockPcmEnable:
+      self._retime_after_echo = self.CC.recovering = False
     cs.blockPcmEnable |= not self._brake_allows_standby(cs)
     if cs.blockPcmEnable:
       self._holding = False
