@@ -22,7 +22,7 @@ def single_precision_flags() -> list[str]:
   return [flag] if result.returncode == 0 else []
 
 
-def _build_libsafety(release: bool = False) -> str:
+def _build_libsafety(release: bool = False, *, wrx_restart_replay: bool = False) -> str:
   """Compile libsafety.so to a temp file and return its path."""
   root = str(Path(libsafety_dir).parents[3])
   safety_c = os.path.join(libsafety_dir, "safety.c")
@@ -43,6 +43,8 @@ def _build_libsafety(release: bool = False) -> str:
   cflags += ldflags
   if not release:
     cflags += ['-DALLOW_DEBUG']
+  if wrx_restart_replay:
+    cflags += ['-DWRX_RESTART_REPLAY']
 
   fd, safety_os = tempfile.mkstemp(suffix='.os', dir=libsafety_dir)
   os.close(fd)

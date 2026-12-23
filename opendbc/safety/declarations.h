@@ -290,6 +290,12 @@ typedef enum {
   WRX_LKAS_WAIT_CAMERA,
 } WrxLkasHold;
 
+typedef enum __attribute__((packed)) {
+  WRX_RESTART_WAIT,
+  WRX_RESTART_MOVING,
+  WRX_RESTART_STOPPED,
+} WrxRestart;
+
 // for safety modes with curvature steering control
 typedef struct {
   int desired_last;
@@ -384,6 +390,7 @@ typedef struct {
   bool wrx_gear;
   bool wrx_neutral;
   bool wrx_direction_ambiguous;
+  WrxRestart wrx_restart;
   uint32_t wrx_inhibits;
   WrxLkasHold wrx_lkas_hold;
   uint32_t wrx_lkas_ready_ts;

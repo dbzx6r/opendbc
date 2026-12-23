@@ -82,6 +82,9 @@ class WrxMadsInterface(CarInterface):
     # withdrawal, both controlsd and the sender must wait for release.
     return not cs.brakePressed or (self.brake_mode == 0 and self._holding and not self._angle_rejected)
 
+  def _standby_minimum(self, cs):
+    return (16 if self._holding else 20) * CV.MPH_TO_MS
+
   def update(self, can_packets):
     cs = super().update(can_packets)
     pt, alt, cam = (self.can_parsers[b] for b in (Bus.pt, Bus.alt, Bus.cam))
@@ -142,6 +145,7 @@ class WrxMadsInterface(CarInterface):
     if revoked:
       self._last_withdrawal = now
     self._clear = not revoked and main_clear and not cancel
+    minimum = self._standby_minimum(cs)
     if cs.cruiseState.enabled:
       self.CC.recovering = False
       self._clear &= self.switch.acc_active_since(self._last_withdrawal)
@@ -159,7 +163,6 @@ class WrxMadsInterface(CarInterface):
       cs.gearShifter = Gear.neutral
     elif healthy and cs.wrxStandbyDrive:
       cs.gearShifter = Gear.drive
-    minimum = (16 if self._holding else 20) * CV.MPH_TO_MS
     dash = cam.vl["ES_DashStatus"]
     # A clipped inactive angle cannot represent the wheel outside the sender's range.
     angle_in_range = abs(cs.steeringAngleDeg) <= self.CC.p.ANGLE_LIMITS.STEER_ANGLE_MAX

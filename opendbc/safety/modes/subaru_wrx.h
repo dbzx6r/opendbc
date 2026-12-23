@@ -2,6 +2,11 @@
 
 #include "opendbc/safety/sunnypilot/mads.h"
 
+#ifdef WRX_RESTART_REPLAY
+// Only the host test library and the non-bootable emulator provide this symbol.
+extern void wrx_replay_only(void);
+#endif
+
 typedef enum {
   WRX_NO_CHANGE,
   WRX_MAIN_ON,
@@ -100,6 +105,9 @@ static WrxCruiseOutcome subaru_wrx_cruise_frame(WrxCruiseMonitor *state, const C
 
 // The WRX observes main on 0x22C. Never use this edge to enter ACC.
 static void wrx_revoke(void) {
+#ifdef WRX_RESTART_REPLAY
+  safety.wrx_restart = WRX_RESTART_WAIT;
+#endif
   safety.wrx_main_qualified = false;
   safety.wrx_request_prev = false;
   safety.wrx_stopped_repeat = false;
@@ -260,6 +268,24 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     }
     safety.m_mads_state.controls_requested_lateral = false;
   }
+#ifdef WRX_RESTART_REPLAY
+  // Only resume after an accepted steering request in this independent
+  // session. Motion alone (including a brief roll) must not arm a restart.
+  if (!main || !safety.controls_allowed_lateral || !safety.heartbeat_engaged_mads ||
+      !safety.wrx_dashboard || safety.wrx_cancel || safety.wrx_cruise.acc || safety.controls_allowed ||
+      (safety.wrx_lkas_hold != WRX_LKAS_CLEAR)) {
+    safety.wrx_restart = WRX_RESTART_WAIT;
+  } else if (msg->addr == MSG_SUBARU_Wheel_Speeds) {
+    if (safety.vehicle_moving) {
+      if (((safety.wrx_restart == WRX_RESTART_WAIT) && safety.wrx_request_prev) ||
+          (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= (20.0f * 0.44704f) && (safety.wrx_restart == WRX_RESTART_STOPPED))) {
+        safety.wrx_restart = WRX_RESTART_MOVING;
+      }
+    } else if ((safety.wrx_restart == WRX_RESTART_MOVING) && !safety.wrx_gear && (safety.wrx_neutral || safety.wrx_clutch)) {
+      safety.wrx_restart = WRX_RESTART_STOPPED;
+    }
+  }
+#endif
 }
 
 static bool wrx_lateral_allowed(void) {
@@ -278,7 +304,13 @@ static bool wrx_lateral_allowed(void) {
   }
   const bool brake_blocks = safety.brake_pressed && (!safety.wrx_request_prev ||
                             safety.m_mads_state.disengage_lateral_on_brake || safety.m_mads_state.pause_lateral_on_brake);
-  const float min_speed = (safety.wrx_request_prev ? 16.0f : 20.0f) * 0.44704f;
+  float min_speed = (safety.wrx_request_prev ? 16.0f : 20.0f) * 0.44704f;
+#ifdef WRX_RESTART_REPLAY
+  wrx_replay_only();
+  if (safety.wrx_restart == WRX_RESTART_STOPPED) {
+    min_speed = 5.0f * 0.44704f;
+  }
+#endif
   return safety.wrx_main_qualified && safety.controls_allowed_lateral && safety.heartbeat_engaged_mads &&
          safety.wrx_dashboard && !brake_blocks && !safety.wrx_neutral && safety.wrx_gear && !safety.wrx_clutch && (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= min_speed);
 }

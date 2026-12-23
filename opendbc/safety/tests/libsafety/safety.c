@@ -24,6 +24,10 @@ uint32_t microsecond_timer_get(void) {
 
 #include "opendbc/safety/modes/subaru_wrx_setup.h"
 
+#ifdef WRX_RESTART_REPLAY
+void wrx_replay_only(void) {}
+#endif
+
 bool wrx_mads_init(int mode, bool bsd) {
   if (safety_setup.current_safety_param != (bsd ? WRX_MADS_BSD_PARAM : WRX_MADS_NO_BSD_PARAM)) {
     return false;
