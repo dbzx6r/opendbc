@@ -102,6 +102,7 @@ static WrxCruiseOutcome subaru_wrx_cruise_frame(WrxCruiseMonitor *state, const C
 static void wrx_revoke(void) {
   safety.wrx_main_qualified = false;
   safety.wrx_request_prev = false;
+  safety.wrx_stopped_repeat = false;
   safety.wrx_cruise = (WrxCruiseMonitor){0};
   mads_exit_controls(MADS_DISENGAGE_REASON_LAG);
   safety.m_mads_state.controls_requested_lateral = false;
@@ -239,10 +240,13 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     // neutral can preserve an existing session, never an active request.
     // A zero gear indicator alone does not establish neutral.
     const bool driveline_disconnected = safety.wrx_clutch || safety.wrx_neutral;
+    // An idle repeat can expire after an inactive packet already completed.
+    // Keep the session only. The pending flag still blocks every active TX.
+    const bool withdrawal_pending = safety.wrx_override_pending && !safety.wrx_stopped_repeat;
     safety.wrx_request_prev = false;
     if (safety.vehicle_moving || !driveline_disconnected || safety.wrx_gear || !main || !safety.wrx_dashboard ||
         safety.wrx_cancel || safety.wrx_cruise.acc || safety.controls_allowed || !safety.controls_allowed_lateral ||
-        !safety.heartbeat_engaged_mads || wrx_driver_override() || safety.wrx_override_pending ||
+        !safety.heartbeat_engaged_mads || wrx_driver_override() || withdrawal_pending ||
         (safety.brake_pressed && (safety.m_mads_state.disengage_lateral_on_brake || safety.m_mads_state.pause_lateral_on_brake))) {
       wrx_revoke();
       return;

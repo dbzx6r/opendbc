@@ -561,6 +561,25 @@ class TestWrxMadsStop(unittest.TestCase):
     self.assertFalse(self.safety.safety_a.state.wrx_request_prev)
     self.assertFalse(self.request())
 
+  def test_stopped_repeat_retains_session_but_cannot_release_steering(self):
+    for repeat in (False, True):
+      with self.subTest(repeat=repeat):
+        self.stop()
+        self.assertTrue(self.request(False))
+        # Model the H7 callback after cancelling a stationary inactive TX.
+        for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+          state.wrx_stopped_repeat = repeat
+          state.wrx_override_pending = True
+        self.rx("Throttle", 0, Engine_RPM=1200)
+        self.assertEqual(self.safety.safety_controls_allowed_mads(), repeat)
+        self.cycle()
+        self.cycle(moving=True)
+        self.assertFalse(self.request())
+        self.assertTrue(self.safety.safety_a.state.wrx_override_pending)
+        self.assertTrue(self.request(False))
+        self.assertFalse(self.safety.safety_a.state.wrx_stopped_repeat)
+        self.assertEqual(self.request(), repeat)
+
   def test_stopped_direction_retains_only_session(self):
     for bsd in (True, False):
       with self.subTest(bsd=bsd):
@@ -574,6 +593,17 @@ class TestWrxMadsStop(unittest.TestCase):
         self.assertFalse(self.request())
         self.cycle(moving=True)
         self.assertTrue(self.request())
+
+  def test_stopped_repeat_does_not_mask_driver_override(self):
+    self.stop()
+    self.assertTrue(self.request(False))
+    for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+      state.wrx_stopped_repeat = True
+      state.wrx_override_pending = True
+    self.rx("Steering_Torque", 0, Steer_Torque_Sensor=81)
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+    self.assertFalse(self.safety.safety_a.state.wrx_stopped_repeat)
+    self.assertFalse(self.safety.safety_b.state.wrx_stopped_repeat)
 
   def test_repeated_neutral_stops_with_clutch_release(self):
     for bsd in (True, False):
