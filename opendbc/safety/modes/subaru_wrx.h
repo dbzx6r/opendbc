@@ -19,15 +19,17 @@ static uint32_t subaru_get_checksum(const CANPacket_t *msg);
 static uint8_t subaru_get_counter(const CANPacket_t *msg);
 static uint32_t subaru_compute_checksum(const CANPacket_t *msg);
 
-// Only the matched development build uses the low-speed in-gear policy.
-// ACC and clutch-down carry have separate requirements.
+// Only the matched development build shares the independent entry
+// speed with clutch-down continuation. ACC has its own limits.
 #ifdef WRX_MADS_CONTINUITY
 #define WRX_ENTRY_SPEED (10.0f * 0.44704f)
+#define WRX_SHIFT_SPEED WRX_ENTRY_SPEED
 #define WRX_HOLD_SPEED (3.0f * 0.44704f)
 #define WRX_RESTART_SPEED WRX_HOLD_SPEED
 #else
 #define WRX_ENTRY_SPEED (20.0f * 0.44704f)
 #define WRX_HOLD_SPEED (16.0f * 0.44704f)
+#define WRX_SHIFT_SPEED WRX_HOLD_SPEED
 #define WRX_RESTART_SPEED (5.0f * 0.44704f)
 #endif
 
@@ -171,12 +173,12 @@ static bool wrx_can_wait_for_lkas(void) {
 }
 
 #ifdef WRX_SHIFT_ENABLED
-// Same hold speed and shift timeout as ACC. Only a previously active
-// independent request can carry through a clutch-down interval.
+// Only a previously active independent request can carry through
+// clutch-down. The lower in-gear restart speed never qualifies a shift.
 static bool wrx_shift_fresh(void) {
   return safety.wrx_request_prev && !safety.wrx_override_pending && !safety.brake_pressed &&
          (safety.wrx_restart == WRX_RESTART_MOVING) &&
-         (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= (16.0f * 0.44704f)) &&
+         (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= WRX_SHIFT_SPEED) &&
          (safety_get_ts_elapsed(safety_ts, safety.wrx_shift_request_ts) < 100000U);
 }
 

@@ -4,6 +4,9 @@ from opendbc.safety.tests.test_subaru import WrxMadsFixture
 
 
 class TestWrxShift(WrxMadsFixture):
+  # First equal-wheel code at or above 10 mph on C3, 16 mph on the legacy replay.
+  SHIFT_MIN = 283 if libsafety_py.WRX_CONTINUITY else 452
+
   def gear(self, gear, clutch):
     self.rx("Cruise_Status", 1, WRX_Gear_Indicator=gear, Clutch_Depressed=clutch)
 
@@ -86,18 +89,18 @@ class TestWrxShift(WrxMadsFixture):
     self.wheels(0)
     self.assertTrue(self.request(False))
     self.gear(1, False)
-    for raw in (282, 452):
+    for raw in (282, 283, 452):
       with self.subTest(raw=raw):
         self.wheels(raw)
         self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY)
         self.wheels(raw)
         self.gear(0, True)
-        self.check_shift(libsafety_py.WRX_CONTINUITY and raw == 452)
+        self.check_shift(libsafety_py.WRX_CONTINUITY and raw >= self.SHIFT_MIN)
         self.gear(1, False)
 
   def test_hold_speed_boundary_at_entry_and_during_shift(self):
     for entered in (False, True):
-      for raw in (451, 452):  # Adjacent wheel codes around 16 mph.
+      for raw in (282, 283, 451, 452):
         with self.subTest(entered=entered, raw=raw):
           if entered:
             self.shifting()
@@ -105,7 +108,14 @@ class TestWrxShift(WrxMadsFixture):
             self.rolling()
           self.wheels(raw)
           self.gear(2, True)
-          self.check_shift(raw == 452)
+          self.check_shift(raw >= self.SHIFT_MIN)
+
+  def test_speed_recovery_does_not_start_a_shift(self):
+    self.rolling()
+    self.wheels(self.SHIFT_MIN - 1)
+    self.gear(0, True)
+    self.wheels(self.SHIFT_MIN)
+    self.check_shift(False)
 
   def test_prior_active_request_age_at_entry_and_during_shift(self):
     for entered in (False, True):
@@ -157,7 +167,7 @@ class TestWrxShift(WrxMadsFixture):
           self.rx("Brake_Status", 1, Brake=1)
           self.rx("Brake_Status", 1)
         elif event == "speed":
-          self.wheels(451)
+          self.wheels(self.SHIFT_MIN - 1)
           self.wheels(600)
         elif event == "heartbeat":
           self.safety.safety_heartbeat_mads(False)

@@ -74,6 +74,7 @@ class WrxMadsInterface(CarInterface):
   CarController = _WrxMadsController
   ENTRY_SPEED = 20 * CV.MPH_TO_MS
   HOLD_SPEED = 16 * CV.MPH_TO_MS
+  SHIFT_SPEED = HOLD_SPEED
   RESTART_SPEED = 5 * CV.MPH_TO_MS
 
   def __init__(self, CP):
@@ -95,7 +96,7 @@ class WrxMadsInterface(CarInterface):
     self._last_source = 0
     self.restart = Restart.WAIT
 
-  def _restart_samples(self, can_packets, pt, alt, gear, clutch, neutral):
+  def _restart_samples(self, can_packets, pt, alt, gear, clutch, neutral, speed):
     # Panda sees the driveline state at the instant of each wheel report.
     # Iterate decoded samples in wire order, even across one host CAN drain.
     status, speeds = alt.vl_all["Cruise_Status"], alt.vl_all["Wheel_Speeds"]
@@ -113,7 +114,7 @@ class WrxMadsInterface(CarInterface):
           in_drive &= not neutral
         elif bus == alt.bus and addr == 0x241:
           gear, clutch = next(gears)
-          if in_drive and clutch and self.restart == Restart.MOVING:
+          if in_drive and clutch and self.restart == Restart.MOVING and speed >= self.SHIFT_SPEED:
             shift_start = stamp
           if not clutch:
             shift_start = None
@@ -151,7 +152,7 @@ class WrxMadsInterface(CarInterface):
     prev = self.CS.out
     pt, alt, cam = (self.can_parsers[b] for b in (Bus.pt, Bus.alt, Bus.cam))
     status = alt.vl["Cruise_Status"]
-    prior = status["WRX_Gear_Indicator"], status["Clutch_Depressed"], pt.vl["Throttle"]["Neutral"]
+    prior = status["WRX_Gear_Indicator"], status["Clutch_Depressed"], pt.vl["Throttle"]["Neutral"], prev.vEgoRaw
     cs = super().update(can_packets)
     if self.camera.update(can_packets):
       self.CC.camera_frame = self.CC.frame
@@ -298,8 +299,6 @@ class WrxRestartInterface(WrxMadsInterface):
 
 
 class WrxShiftInterface(WrxMadsInterface):
-  SHIFT_SPEED = 16 * CV.MPH_TO_MS
-
   def __init__(self, CP):
     super().__init__(CP)
     self._last_request = 0
@@ -356,8 +355,8 @@ class WrxShiftInterface(WrxMadsInterface):
     return result
 
 
-class WrxContinuityInterface(WrxShiftInterface, WrxRestartInterface):
-  """The matched development app has a lower floor in confirmed forward drive only."""
+class WrxC2Interface(WrxShiftInterface, WrxRestartInterface):
+  """C2 kept the original clutch-down floor despite lowering in-gear speeds."""
   ENTRY_SPEED = 10 * CV.MPH_TO_MS
   HOLD_SPEED = 3 * CV.MPH_TO_MS
   RESTART_SPEED = HOLD_SPEED
@@ -367,3 +366,9 @@ class WrxContinuityInterface(WrxShiftInterface, WrxRestartInterface):
     if self.restart == Restart.WAIT:
       return self.ENTRY_SPEED
     return super()._standby_minimum(cs)
+
+
+class WrxContinuityInterface(WrxC2Interface):
+  # C3 can carry an existing request down to normal entry speed. The
+  # lower hold and restart floor still requires confirmed forward gear.
+  SHIFT_SPEED = WrxC2Interface.ENTRY_SPEED
