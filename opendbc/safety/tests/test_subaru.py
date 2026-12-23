@@ -342,7 +342,7 @@ class TestWrxMadsStop(unittest.TestCase):
   def rx(self, name, bus, **values):
     self.assertTrue(self.safety.safety_rx_hook(self.pack(name, bus, values)))
 
-  def cycle(self, main=True, pulse=False, direction=(1, 1, 1, 1), moving=False, speed_kph=50, *, neutral=False, clutch=None, brake=False):
+  def cycle(self, main=True, pulse=False, direction=(1, 1, 1, 1), moving=False, speed_kph=50, *, neutral=False, clutch=None, brake=False, lkas=0):
     self.time_us += 50000
     self.safety.set_timer(self.time_us)
     self.rx("Throttle", 0, Engine_RPM=1200, Neutral=neutral)
@@ -357,7 +357,8 @@ class TestWrxMadsStop(unittest.TestCase):
     self.rx("Cruise_Status", 1, Clutch_Depressed=not moving if clutch is None else clutch, WRX_Gear_Indicator=2 if moving else 0)
     self.rx("WRX_Direction", 1, **{f"State_{i}": v for i, v in enumerate(direction, 1)})
     self.rx("ES_LKAS_ANGLE", 2)
-    self.rx("ES_LKAS_State", 2)
+    if lkas is not None:
+      self.rx("ES_LKAS_State", 2, LKAS_Dash_State=lkas)
     self.rx("ES_DashStatus", 2, Cruise_On=main, Display_Own_Car=main)
     self.rx("ES_Status", 1)
     self.rx("ES_Distance", 1, Cruise_Cancel=pulse)
@@ -365,6 +366,156 @@ class TestWrxMadsStop(unittest.TestCase):
 
   def request(self, active=True):
     return self.safety.safety_tx_hook(self.pack_tx("ES_LKAS_ANGLE", 0, {"LKAS_Request": active, "SET_3": 3}))
+
+  def slow_session(self, bsd=True):
+    self.start(bsd=bsd)
+    for main, pulse in ((False, False), (False, False), (False, False), (True, True), (True, False)):
+      self.cycle(main, pulse, moving=True, speed_kph=14)
+    self.assertTrue(self.safety.safety_controls_allowed_mads())
+    self.assertTrue(self.request(False))
+
+  def test_lkas_ready_needs_off_then_inactive_camera(self):
+    for bsd in (False, True):
+      with self.subTest(bsd=bsd):
+        self.slow_session(bsd)
+        # Six Ready reports over 550 ms, with an inactive camera throughout.
+        for i in range(11):
+          self.cycle(moving=True, speed_kph=14, lkas=1 if i % 2 == 0 else None)
+          self.assertFalse(self.safety.safety_controls_allowed_mads())
+          self.assertFalse(self.request())
+          self.assertTrue(self.request(False))
+        self.cycle(moving=True, speed_kph=14)
+        self.assertFalse(self.safety.safety_controls_allowed_mads())
+        self.rx("ES_LKAS_ANGLE", 2)
+        self.assertTrue(self.safety.safety_controls_allowed_mads())
+        self.assertFalse(self.request())
+        self.cycle(moving=True, speed_kph=29)
+        self.assertFalse(self.request())
+        self.cycle(moving=True, speed_kph=33)
+        self.assertTrue(self.request())
+
+  def test_lkas_ready_cannot_mask_withdrawal(self):
+    for name, bus, fields in (
+      ("ES_LKAS_State", 2, {"LKAS_Dash_State": 2}), ("ES_LKAS_State", 2, {"LKAS_Dash_State": 3}),
+      ("ES_LKAS_State", 2, {"LKAS_Dash_State": 1, "LKAS_ACTIVE": 1}), ("ES_LKAS_ANGLE", 2, {"LKAS_Request": 1}),
+      ("ES_DashStatus", 2, {"Cruise_On": 1}), ("ES_Status", 1, {"Cruise_Activated": 1}),
+      ("WRX_Cruise_Status", 1, {"Cruise_On": 0}), ("ES_Distance", 1, {"Cruise_Cancel": 1}),
+      ("Steering_Torque", 0, {"Steer_Torque_Sensor": 81}), ("Steering_Torque", 0, {"Steer_Error_1": 1}),
+      ("BodyInfo", 0, {"WRX_Reverse": 1}), ("Brake_Status", 1, {"Brake": 1}),
+      ("Cruise_Status", 1, {"Clutch_Depressed": 1}), ("Cruise_Status", 1, {"Clutch_Depressed": 1, "WRX_Gear_Indicator": 1}),
+      ("Throttle", 0, {"Engine_RPM": 900, "Neutral": 1}),
+      ("WRX_Direction", 1, {"State_1": 3, "State_2": 1, "State_3": 1, "State_4": 1}),
+      ("Wheel_Speeds", 1, {}), ("Wheel_Speeds", 1, dict.fromkeys(("FL", "FR", "RL", "RR"), 26)),
+    ):
+      with self.subTest(name=name, fields=fields):
+        self.slow_session()
+        self.cycle(moving=True, speed_kph=14, lkas=1)
+        self.rx(name, bus, **fields)
+        self.assertFalse(self.safety.safety_a.state.wrx_main_qualified)
+        self.cycle(moving=True, speed_kph=14)
+        self.cycle(moving=True)
+        self.assertFalse(self.safety.safety_controls_allowed_mads())
+        self.assertFalse(self.request())
+
+  def test_lkas_ready_never_grants_or_refreshes(self):
+    for loss in ("startup", "heartbeat", "timeout", "late_off", "bad_counter", "bad_checksum", "takeover_after_off", "speed", "active"):
+      with self.subTest(loss=loss):
+        if loss == "startup":
+          self.start()
+          for main, pulse in ((False, False), (False, False), (True, True), (True, False)):
+            self.cycle(main, pulse, moving=True, speed_kph=14, lkas=1)
+        else:
+          self.slow_session()
+          if loss in ("speed", "active"):
+            self.cycle(moving=True)
+            if loss == "active":
+              self.assertTrue(self.request())
+              self.rx("Wheel_Speeds", 1, **dict.fromkeys(("FL", "FR", "RL", "RR"), 14))
+          self.rx("ES_LKAS_State", 2, LKAS_Dash_State=1)
+        if loss == "heartbeat":
+          self.safety.safety_heartbeat_mads(False)
+          self.safety.safety_heartbeat_mads(True)
+        elif loss == "timeout":
+          for _ in range(39):
+            self.cycle(moving=True, speed_kph=14, lkas=1)
+          self.assertTrue(self.safety.safety_a.state.wrx_main_qualified)
+          self.cycle(moving=True, speed_kph=14)
+        elif loss == "late_off":
+          for _ in range(3):
+            self.cycle(moving=True, speed_kph=14, lkas=None)
+          self.safety.set_timer(self.time_us + 1)
+          self.rx("ES_LKAS_State", 2)
+        elif loss == "bad_counter":
+          self.pack("ES_LKAS_State", 2, {})
+          self.rx("ES_LKAS_State", 2)
+        elif loss == "bad_checksum":
+          off = self.pack("ES_LKAS_State", 2, {})
+          off[0].data[0] ^= 1
+          self.assertFalse(self.safety.safety_rx_hook(off))
+        elif loss == "takeover_after_off":
+          self.rx("ES_LKAS_State", 2)
+          self.rx("ES_LKAS_ANGLE", 2, LKAS_Request=1)
+        self.assertFalse(self.safety.safety_a.state.wrx_main_qualified)
+        self.cycle(moving=True, speed_kph=14)
+        self.cycle(moving=True)
+        self.assertFalse(self.safety.safety_controls_allowed_mads())
+        self.assertFalse(self.request())
+
+  def test_lkas_ready_requires_consistent_prior_state(self):
+    # Simulate loss of a prerequisite before the first Ready frame, even
+    # when main qualification has not yet caught up with the changed input.
+    for loss in ("main", "grant", "heartbeat", "acc", "withdrawal"):
+      with self.subTest(loss=loss):
+        self.slow_session()
+        for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+          if loss == "main":
+            state.wrx_cruise.main_on = False
+          elif loss == "grant":
+            state.controls_allowed_lateral = False
+          elif loss == "heartbeat":
+            state.heartbeat_engaged_mads = False
+          elif loss == "acc":
+            state.wrx_cruise.acc = True
+          else:
+            state.wrx_override_pending = True
+        self.rx("ES_LKAS_State", 2, LKAS_Dash_State=1)
+        self.assertFalse(self.safety.safety_a.state.wrx_main_qualified)
+        self.assertFalse(self.safety.safety_b.state.wrx_main_qualified)
+
+  def test_lkas_ready_both_copies_required(self):
+    self.slow_session()
+    self.safety.safety_b.state.controls_allowed_lateral = False
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+    self.slow_session()
+    self.safety.safety_redundancy_fault = True
+    try:
+      self.assertFalse(self.safety.safety_controls_allowed_mads())
+    finally:
+      self.safety.safety_redundancy_fault = False
+    self.rx("ES_LKAS_State", 2, LKAS_Dash_State=1)
+    self.safety.safety_a.state.wrx_lkas_hold = self.safety.WRX_LKAS_CLEAR
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+    self.safety.safety_heartbeat_mads(False)
+    self.assertFalse(self.safety.safety_a.state.wrx_main_qualified)
+    self.assertFalse(self.safety.safety_b.state.wrx_main_qualified)
+
+  def test_lkas_ready_cancel_requires_another_main_cycle(self):
+    self.slow_session()
+    self.rx("ES_LKAS_State", 2, LKAS_Dash_State=1)
+    self.rx("ES_LKAS_State", 2)
+    self.rx("WRX_Cruise_Status", 1, Cruise_On=0, Cruise_Cancel=1)
+    self.rx("ES_LKAS_ANGLE", 2)
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+    self.rx("ES_Distance", 1, Cruise_Cancel=1)
+    self.rx("ES_Status", 1)
+    for _ in range(3):
+      self.cycle(main=False, moving=True)
+    self.assertFalse(self.request())
+    self.cycle(pulse=True, moving=True)
+    self.assertFalse(self.request())
+    self.cycle(moving=True)
+    self.assertTrue(self.safety.safety_controls_allowed_mads())
+    self.assertTrue(self.request())
 
   def stop(self, **kwargs):
     self.start(**kwargs)

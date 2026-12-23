@@ -123,6 +123,19 @@ static bool wrx_driver_override(void) {
   return (torque > 80) || (torque < -80);
 }
 
+// Retain only a previously authorized, already inactive session below the
+// steering hold speed. Ready is never an engagement edge. Bound the entire
+// wait by the host's 200-tick mismatch interval, including camera clearance.
+static bool wrx_can_wait_for_lkas(void) {
+  return safety.wrx_main_qualified && safety.wrx_cruise.main_on && safety.wrx_dashboard &&
+         safety.controls_allowed_lateral && safety.heartbeat_engaged_mads && !safety.controls_allowed &&
+         !safety.wrx_cancel && !safety.wrx_cruise.acc && !safety.wrx_request_prev &&
+         !wrx_driver_override() && !safety.wrx_override_pending && !safety.brake_pressed &&
+         !safety.wrx_direction_ambiguous && safety.wrx_gear && !safety.wrx_neutral && !safety.wrx_clutch &&
+         safety.vehicle_moving && (vehicle_speed_ms(safety.vehicle_speed.values[0]) < (16.0f * 0.44704f)) &&
+         (safety_get_ts_elapsed(safety_ts, safety.wrx_lkas_ready_ts) < 2000000U);
+}
+
 static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
   // The common RX hook does not dispatch malformed lengths.
   if (!whitelisted) {
@@ -140,6 +153,7 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
   }
 
   // Each inhibit is cleared only by a good sample of the same signal.
+  const bool waiting = safety.wrx_lkas_hold != WRX_LKAS_CLEAR;
   bool inhibit = false;
   if (msg->addr == MSG_SUBARU_Steering_Torque) {
     // A brief override and release can both arrive between two angle commands.
@@ -170,9 +184,24 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     inhibit = GET_BIT(msg, 48U) || GET_BIT(msg, 32U);
     safety.wrx_dashboard = GET_BIT(msg, 49U) && GET_BIT(msg, 50U);
   } else if (msg->addr == MSG_SUBARU_ES_LKAS_State) {
-    inhibit = (msg->data[2] & 0xCU) != 0U;
+    const uint8_t status = msg->data[2] & 0xEU;
+    if (status == 4U) {  // Dash Ready, LKAS_ACTIVE clear
+      if (!waiting) {
+        safety.wrx_lkas_ready_ts = safety_ts;
+      }
+      safety.wrx_lkas_hold = WRX_LKAS_READY;
+    } else if (status != 0U) {
+      inhibit = true;
+    } else if (waiting) {
+      safety.wrx_lkas_hold = WRX_LKAS_WAIT_CAMERA;
+    } else {
+      // Already off.
+    }
   } else if (msg->addr == MSG_SUBARU_ES_LKAS_ANGLE) {
     inhibit = GET_BIT(msg, 12U);
+    if (!inhibit && (safety.wrx_lkas_hold == WRX_LKAS_WAIT_CAMERA)) {
+      safety.wrx_lkas_hold = WRX_LKAS_CLEAR;
+    }
   } else {
     // The cruise cycle is validated below.
   }
@@ -197,6 +226,12 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
       // Only a new, fully observed main-on release may start a session.
     }
     safety.wrx_cancel = c->main_pulse || c->distance_pulse;
+  }
+  // Check every monitored frame, including the first Ready and the
+  // inactive camera frame after Off. A revoked session cannot recover here.
+  if ((waiting || (safety.wrx_lkas_hold != WRX_LKAS_CLEAR)) && !wrx_can_wait_for_lkas()) {
+    wrx_revoke();
+    return;
   }
   const bool main = safety.wrx_main_qualified;
   if (safety.wrx_direction_ambiguous) {
@@ -231,7 +266,7 @@ static bool wrx_lateral_allowed(void) {
   // Driver torque suppresses each request without cancelling the cruise session.
   // EPS errors on the same frame still revoke authorization in wrx_mads_rx.
   if (safety_redundancy_fault || wrx_driver_override() || safety.wrx_override_pending || (safety.wrx_inhibits != 0U) ||
-      safety.wrx_direction_ambiguous || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
+      (safety.wrx_lkas_hold != WRX_LKAS_CLEAR) || safety.wrx_direction_ambiguous || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
     return false;
   }
   if (safety.wrx_cruise.acc) {

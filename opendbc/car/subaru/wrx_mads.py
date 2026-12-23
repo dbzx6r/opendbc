@@ -124,7 +124,7 @@ class WrxMadsInterface(CarInterface):
           healthy &= len(data) == 8 and data[0] == subaru_checksum(addr, None, bytearray(data))
 
     cs.stockLkas = any(_samples(self.camera, "ES_LKAS_ANGLE", "LKAS_Request"))
-    cs.invalidLkasSetting = any(_samples(cam, "ES_LKAS_State", "LKAS_Dash_State"))
+    cs.invalidLkasSetting = any(any(_samples(cam, "ES_LKAS_State", signal)) for signal in ("LKAS_Dash_State", "LKAS_ACTIVE"))
     cs.stockAeb |= any(_samples(alt, "ES_Brake", "AEB_Status"))
     # Preserve a brief override through the next periodic steering message.
     override = any(abs(t) > 80 for t in pt.vl_all["Steering_Torque"]["Steer_Torque_Sensor"])

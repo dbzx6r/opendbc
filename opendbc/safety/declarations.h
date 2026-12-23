@@ -284,6 +284,12 @@ typedef enum {
 
 typedef enum {HONDA_NIDEC, HONDA_BOSCH} HondaHw;
 
+typedef enum {
+  WRX_LKAS_CLEAR,
+  WRX_LKAS_READY,
+  WRX_LKAS_WAIT_CAMERA,
+} WrxLkasHold;
+
 // for safety modes with curvature steering control
 typedef struct {
   int desired_last;
@@ -378,6 +384,8 @@ typedef struct {
   bool wrx_neutral;
   bool wrx_direction_ambiguous;
   uint32_t wrx_inhibits;
+  WrxLkasHold wrx_lkas_hold;
+  uint32_t wrx_lkas_ready_ts;
 } SafetyState;
 
 typedef struct {
