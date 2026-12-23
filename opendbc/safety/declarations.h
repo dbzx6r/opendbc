@@ -296,6 +296,7 @@ typedef enum __attribute__((packed)) {
   WRX_RESTART_MOVING,
   WRX_RESTART_STOPPED,
   WRX_RESTART_LAUNCH,
+  WRX_RESTART_CREEP,
 } WrxRestart;
 
 // for safety modes with curvature steering control

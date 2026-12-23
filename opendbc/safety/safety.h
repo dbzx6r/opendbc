@@ -460,12 +460,10 @@ void safety_heartbeat(bool engaged) {
 
 // Host engagement is an input to the existing mismatch check, never a grant.
 void safety_heartbeat_mads(bool engaged) {
-#ifdef WRX_RESTART_REPLAY
   if (!engaged) {
     safety_a.state.wrx_restart = WRX_RESTART_WAIT;
     safety_b.state.wrx_restart = WRX_RESTART_WAIT;
   }
-#endif
   safety_a.state.heartbeat_engaged_mads = engaged;
   safety_b.state.heartbeat_engaged_mads = engaged;
   // A withdrawn heartbeat during Ready must survive even a second heartbeat

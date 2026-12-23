@@ -39,6 +39,62 @@ class TestWrxTransmit(WrxMadsFixture):
         self.cycle(moving=True, speed_kph=25)
         self.assertFalse(self.request())  # Back below the ordinary hold speed.
 
+  def launch(self):
+    self.active()
+    self.cycle(moving=True)
+    self.stopped()
+    self.cycle(moving=True, speed_kph=142 * 0.057)  # First raw wheel code above 5 mph.
+    self.assertTrue(self.safety.safety_controls_allowed_mads())
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_launch_first_angle_limits(self):
+    # Challenge Panda directly while the VM speed history still includes zero.
+    # Vary the last command and wheel separately to isolate the two step checks.
+    for sign in (-1, 1):
+      for previous, measured, desired, allowed in (
+        (0, 0, 5, True), (0, 1, 5.01, False), (1, 0, 5.01, False),
+        (185, 190, 190, True), (189, 190, 190.01, False), (190, 190.01, 190, False),
+      ):
+        with self.subTest(sign=sign, previous=previous, measured=measured, desired=desired):
+          self.launch()
+          self.rx("Steering_2", 0, Steering_Angle=sign * previous)
+          self.assertTrue(self.request(False, sign * previous))
+          self.rx("Steering_2", 0, Steering_Angle=sign * measured)
+          expected = libsafety_py.WRX_RESTART_REPLAY and allowed
+          self.assertEqual(self.request(True, sign * desired), expected)
+          for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+            self.assertEqual(state.wrx_request_prev, expected)
+
+  def test_launch_next_angle_step(self):
+    for sign in (-1, 1):
+      for desired in (10, 10.01):
+        with self.subTest(sign=sign, desired=desired):
+          self.launch()
+          self.assertEqual(self.request(True, sign * 5), libsafety_py.WRX_RESTART_REPLAY)
+          self.safety.set_timer(self.time_us + 20_000)
+          self.rx("Steering_2", 0, Steering_Angle=sign * 6)
+          self.assertEqual(self.request(True, sign * desired), libsafety_py.WRX_RESTART_REPLAY and desired == 10)
+
+  def test_launch_switch_withdrawal(self):
+    for first in ("main_off", "main_pulse", "distance_pulse"):
+      with self.subTest(first=first):
+        self.launch()
+        self.assertEqual(self.request(True, 1), libsafety_py.WRX_RESTART_REPLAY)
+        # Main-off alone or either copy of a cancel pulse must block the
+        # same in-range request before the other status frames arrive.
+        main = first != "main_off"
+        status = ("WRX_Cruise_Status", {"Cruise_On": main, "Cruise_Cancel": main})
+        distance = ("ES_Distance", {"Cruise_Cancel": main})
+        leading, trailing = (distance, status) if first == "distance_pulse" else (status, distance)
+        self.rx(leading[0], 1, **leading[1])
+        self.assertFalse(self.request(True, 1))
+        self.assertEqual(self.safety.safety_controls_allowed_mads(), main)
+        self.rx("ES_Status", 1)
+        self.rx(trailing[0], 1, **trailing[1])
+        self.assertTrue(self.request(False))
+        self.cycle(main=main, moving=True, speed_kph=142 * 0.057)
+        self.assertFalse(self.request(True, 1))  # Releasing the button cannot restore the launch.
+
   def test_second_stop_requires_its_own_confirmation(self):
     for speed in (1, 12):
       for clutch in (False, True):
@@ -76,6 +132,21 @@ class TestWrxTransmit(WrxMadsFixture):
         self.cycle(moving=True, speed_kph=12)
         self.assertTrue(self.safety.safety_controls_allowed_mads())
         self.assertFalse(self.request())
+
+  def test_override_before_moving_sample(self):
+    self.active()
+    # Torque can arrive after TX but before the next wheel report. The
+    # pending withdrawal invalidates that request even after torque drops.
+    self.rx("Steering_Torque", 0, Steer_Torque_Sensor=81)
+    self.rx("Steering_Torque", 0)
+    self.rx("Wheel_Speeds", 1, **dict.fromkeys(("FL", "FR", "RL", "RR"), 50))
+    for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+      self.assertTrue(state.wrx_override_pending)
+      self.assertEqual(state.wrx_restart, 0)
+    self.assertTrue(self.request(False))
+    self.stopped()
+    self.cycle(moving=True, speed_kph=12)
+    self.assertFalse(self.request())
 
   def test_tick_revokes_stale_grant(self):
     self.active()

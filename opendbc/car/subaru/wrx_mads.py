@@ -1,4 +1,6 @@
 """WRX interface for a separately configured independent lateral safety policy."""
+from enum import Enum
+
 from opendbc.can import CANParser
 from opendbc.safety import ALTERNATIVE_EXPERIENCE as ALT
 from opendbc.car import Bus, structs
@@ -14,6 +16,16 @@ Gear = structs.CarState.GearShifter
 # pandad reports bus 0 submissions and rejections on separate virtual buses.
 WRX_ANGLE_RETURNED = 0x80
 WRX_ANGLE_REJECTED = 0xC0
+
+
+class Restart(Enum):
+  """Independent stop history, separate from steering permission."""
+  WAIT = 0
+  REQUESTED = 1
+  MOVING = 2
+  STOPPED = 3
+  LAUNCH = 4
+  CREEP = 5
 
 
 # Index matches sunnypilot MadsSteeringMode. Require an exact match,
@@ -76,6 +88,36 @@ class WrxMadsInterface(CarInterface):
     self._angle_rejected = False
     self._last_withdrawal = 0
     self._last_source = 0
+    self.restart = Restart.WAIT
+
+  def _restart_samples(self, can_packets, pt, alt, gear, clutch, neutral):
+    # Panda sees the driveline state at the instant of each wheel report.
+    # Iterate decoded samples in wire order, even across one host CAN drain.
+    status, speeds = alt.vl_all["Cruise_Status"], alt.vl_all["Wheel_Speeds"]
+    gears = zip(status["WRX_Gear_Indicator"], status["Clutch_Depressed"], strict=True)
+    neutrals = iter(pt.vl_all["Throttle"]["Neutral"])
+    wheels = zip(*(speeds[w] for w in ("FL", "FR", "RL", "RR")), strict=True)
+    for _, frames in can_packets:
+      for addr, _, bus in frames:
+        if bus == pt.bus and addr == 0x40:
+          neutral = next(neutrals)
+        elif bus == alt.bus and addr == 0x241:
+          gear, clutch = next(gears)
+        elif bus == alt.bus and addr == 0x13A:
+          speed = sum(next(wheels)) * CV.KPH_TO_MS / 4
+          rolling = self.restart in (Restart.CREEP, Restart.LAUNCH)
+          if speed:
+            if self.restart == Restart.REQUESTED and self._holding:
+              self.restart = Restart.WAIT if self._override_pending else Restart.MOVING
+            elif self.restart == Restart.STOPPED or rolling:
+              if speed >= 20 * CV.MPH_TO_MS:
+                self.restart = Restart.MOVING
+              else:
+                self.restart = Restart.LAUNCH if speed >= 5 * CV.MPH_TO_MS else Restart.CREEP
+          elif self.restart == Restart.REQUESTED:
+            self.restart = Restart.WAIT
+          elif self.restart == Restart.MOVING or rolling:
+            self.restart = Restart.STOPPED if not gear and (clutch or neutral) else Restart.MOVING
 
   def _brake_allows_standby(self, cs):
     # Remain Active can continue a request through braking. After a
@@ -86,8 +128,10 @@ class WrxMadsInterface(CarInterface):
     return (16 if self._holding else 20) * CV.MPH_TO_MS
 
   def update(self, can_packets):
-    cs = super().update(can_packets)
     pt, alt, cam = (self.can_parsers[b] for b in (Bus.pt, Bus.alt, Bus.cam))
+    status = alt.vl["Cruise_Status"]
+    prior = status["WRX_Gear_Indicator"], status["Clutch_Depressed"], pt.vl["Throttle"]["Neutral"]
+    cs = super().update(can_packets)
     if self.camera.update(can_packets):
       self.CC.camera_frame = self.CC.frame
     now = can_packets[-1][0] if can_packets else 0
@@ -145,6 +189,16 @@ class WrxMadsInterface(CarInterface):
     if revoked:
       self._last_withdrawal = now
     self._clear = not revoked and main_clear and not cancel
+    dash = cam.vl["ES_DashStatus"]
+    if (not self._clear or cs.cruiseState.enabled or not self.lateral_allowed or not self.switch.main_available or
+        not dash["Cruise_On"] or not dash["Display_Own_Car"]):
+      self.restart = Restart.WAIT
+    elif self.restart != Restart.WAIT:
+      try:
+        self._restart_samples(can_packets, pt, alt, *prior)
+      except (StopIteration, ValueError):
+        # Missing or inconsistent decoded samples cannot qualify a restart.
+        self.restart = Restart.WAIT
     minimum = self._standby_minimum(cs)
     if cs.cruiseState.enabled:
       self.CC.recovering = False
@@ -163,7 +217,6 @@ class WrxMadsInterface(CarInterface):
       cs.gearShifter = Gear.neutral
     elif healthy and cs.wrxStandbyDrive:
       cs.gearShifter = Gear.drive
-    dash = cam.vl["ES_DashStatus"]
     # A clipped inactive angle cannot represent the wheel outside the sender's range.
     angle_in_range = abs(cs.steeringAngleDeg) <= self.CC.p.ANGLE_LIMITS.STEER_ANGLE_MAX
     cs.blockPcmEnable |= (not self._clear or not cs.cruiseState.available or not dash["Cruise_On"] or not dash["Display_Own_Car"] or
@@ -197,6 +250,8 @@ class WrxMadsInterface(CarInterface):
     for addr, data, bus in result[1]:
       if addr == 0x124 and bus == CanBus.main:
         issued = bool(data[1] & 0x10)
+        if issued and self.CC.standby and self.restart == Restart.WAIT:
+          self.restart = Restart.REQUESTED
         if not issued:
           self._override_pending = False
     acc = not c.wrxMadsMonoTime and cs.cruiseState.enabled and c.enabled and not cs.brakePressed and cs.gearShifter == Gear.drive
