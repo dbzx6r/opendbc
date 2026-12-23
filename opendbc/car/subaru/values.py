@@ -236,6 +236,13 @@ class CAR(Platforms):
 WRX_CARS = {CAR.SUBARU_WRX_2024, CAR.SUBARU_WRX_2026}
 
 
+def wrx_mads_shift(cs: CarState) -> bool:
+  # Separate from confirmed drive. Only the replay interface can raise this flag.
+  return (cs.wrxStandbyShift and cs.carNotReady and not cs.wrxStandbyDrive and not cs.blockPcmEnable and
+          not cs.cruiseState.enabled and cs.cruiseState.wrxMainQualified and not cs.brakePressed and not cs.standstill and
+          cs.gearShifter in (CarState.GearShifter.neutral, CarState.GearShifter.unknown))
+
+
 def wrx_shift_in_progress(cs: CarState) -> bool:
   # Only for the 2024 interface, which sets blockPcmEnable on expired or
   # invalid shifts. Keep neutral and clutch observations visible in CarState.

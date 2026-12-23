@@ -299,6 +299,12 @@ typedef enum __attribute__((packed)) {
   WRX_RESTART_CREEP,
 } WrxRestart;
 
+typedef enum __attribute__((packed)) {
+  WRX_SHIFT_IDLE,
+  WRX_SHIFT_ARMED,
+  WRX_SHIFT_HELD,
+} WrxShift;
+
 // for safety modes with curvature steering control
 typedef struct {
   int desired_last;
@@ -394,6 +400,11 @@ typedef struct {
   bool wrx_neutral;
   bool wrx_direction_ambiguous;
   WrxRestart wrx_restart;
+#if defined(WRX_SHIFT_REPLAY) || defined(WRX_SHIFT_TEST_LAYOUT)
+  WrxShift wrx_shift;
+  uint32_t wrx_shift_start_ts;
+  uint32_t wrx_shift_request_ts;
+#endif
   uint32_t wrx_inhibits;
   WrxLkasHold wrx_lkas_hold;
   uint32_t wrx_lkas_ready_ts;

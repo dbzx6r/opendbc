@@ -21,7 +21,15 @@ def wrx_samples(parser, message, signal):
 
 def wrx_standby_drive(cs, pt: CANParser, alt: CANParser, has_bsm: bool, can_packets) -> bool:
   """Check forward gear independently of ACC and its shift grace periods."""
-  if not can_packets or cs.carNotReady or cs.standstill:
+  return (not cs.carNotReady and wrx_standby_motion(cs, pt, alt, has_bsm, can_packets) and
+          not any(wrx_samples(pt, "Throttle", "Neutral")) and
+          not any(wrx_samples(alt, "Cruise_Status", "Clutch_Depressed")) and
+          all(1 <= g <= 6 for g in wrx_samples(alt, "Cruise_Status", "WRX_Gear_Indicator")))
+
+
+def wrx_standby_motion(cs, pt: CANParser, alt: CANParser, has_bsm: bool, can_packets) -> bool:
+  """Validate motion and direction without inferring a gear."""
+  if not can_packets or cs.standstill:
     return False
   now = can_packets[-1][0]
   reverse = ("BodyInfo", "BSD_RCTA") if has_bsm else ("BodyInfo",)
@@ -42,9 +50,7 @@ def wrx_standby_drive(cs, pt: CANParser, alt: CANParser, has_bsm: bool, can_pack
   wheels = (wrx_samples(alt, "Wheel_Speeds", wheel) for wheel in ("FL", "FR", "RL", "RR"))
   return (all(any(speeds) for speeds in zip(*wheels, strict=True)) and
           not any(any(wrx_samples(pt, m, "WRX_Reverse")) for m in reverse) and
-          not any(wrx_samples(pt, "Throttle", "Neutral")) and min(wrx_samples(pt, "Throttle", "Engine_RPM")) > 0 and
-          not any(wrx_samples(alt, "Cruise_Status", "Clutch_Depressed")) and
-          all(1 <= g <= 6 for g in wrx_samples(alt, "Cruise_Status", "WRX_Gear_Indicator")) and
+          min(wrx_samples(pt, "Throttle", "Engine_RPM")) > 0 and
           all(d == 1 for i in range(1, 5) for d in wrx_samples(alt, "WRX_Direction", f"State_{i}")))
 
 

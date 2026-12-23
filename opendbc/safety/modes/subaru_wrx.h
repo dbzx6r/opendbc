@@ -7,6 +7,12 @@
 extern void wrx_replay_only(void);
 #endif
 
+#ifdef WRX_SHIFT_REPLAY
+// Provided only by the test library and the non-bootable H7 emulator.
+extern void wrx_shift_replay_only(void);
+#define WRX_SHIFT_LIMIT_US 3000000U
+#endif
+
 typedef enum {
   WRX_NO_CHANGE,
   WRX_MAIN_ON,
@@ -105,6 +111,9 @@ static WrxCruiseOutcome subaru_wrx_cruise_frame(WrxCruiseMonitor *state, const C
 
 // The WRX observes main on 0x22C. Never use this edge to enter ACC.
 static void wrx_revoke(void) {
+#ifdef WRX_SHIFT_REPLAY
+  safety.wrx_shift = WRX_SHIFT_IDLE;
+#endif
   safety.wrx_restart = WRX_RESTART_WAIT;
   safety.wrx_main_qualified = false;
   safety.wrx_request_prev = false;
@@ -143,6 +152,22 @@ static bool wrx_can_wait_for_lkas(void) {
          (safety_get_ts_elapsed(safety_ts, safety.wrx_lkas_ready_ts) < 2000000U);
 }
 
+#ifdef WRX_SHIFT_REPLAY
+// Same hold speed and shift timeout as ACC. Only a previously active
+// independent request can carry through a clutch-down interval.
+static bool wrx_shift_fresh(void) {
+  return safety.wrx_request_prev && !safety.wrx_override_pending && !safety.brake_pressed &&
+         (safety.wrx_restart == WRX_RESTART_MOVING) &&
+         (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= (16.0f * 0.44704f)) &&
+         (safety_get_ts_elapsed(safety_ts, safety.wrx_shift_request_ts) < 100000U);
+}
+
+static bool wrx_shift_held(void) {
+  return (safety.wrx_shift == WRX_SHIFT_HELD) && safety.wrx_clutch && wrx_shift_fresh() &&
+         (safety_get_ts_elapsed(safety_ts, safety.wrx_shift_start_ts) < WRX_SHIFT_LIMIT_US);
+}
+#endif
+
 static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
   // The common RX hook does not dispatch malformed lengths.
   if (!whitelisted) {
@@ -172,6 +197,13 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     inhibit = (GET_BYTES_LE(msg, 2, 2) & 0x1FFFU) == 0U;
     safety.wrx_neutral = GET_BIT(msg, 31U);
   } else if (msg->addr == 0x241U) {
+#ifdef WRX_SHIFT_REPLAY
+    if ((safety.wrx_shift == WRX_SHIFT_ARMED) && !safety.wrx_clutch && GET_BIT(msg, 47U) &&
+        safety.wrx_gear && !safety.wrx_neutral && wrx_shift_fresh()) {
+      safety.wrx_shift = WRX_SHIFT_HELD;
+      safety.wrx_shift_start_ts = safety_ts;
+    }
+#endif
     safety.wrx_clutch = GET_BIT(msg, 47U);
     const uint32_t gear = (msg->data[4] >> 3U) & 7U;
     safety.wrx_gear = (gear >= 1U) && (gear <= 6U);
@@ -293,6 +325,16 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
       safety.wrx_restart = disconnected ? WRX_RESTART_STOPPED : WRX_RESTART_MOVING;
     }
   }
+#ifdef WRX_SHIFT_REPLAY
+  if (safety.wrx_shift == WRX_SHIFT_HELD) {
+    if (!wrx_shift_held()) {
+      safety.wrx_shift = WRX_SHIFT_IDLE;
+    }
+  } else if (safety.wrx_clutch || !safety.wrx_gear || safety.wrx_neutral || safety.brake_pressed ||
+             safety.wrx_override_pending || (safety.wrx_restart == WRX_RESTART_WAIT)) {
+    safety.wrx_shift = WRX_SHIFT_IDLE;
+  }
+#endif
 }
 
 static bool wrx_lateral_allowed(void) {
@@ -320,6 +362,17 @@ static bool wrx_lateral_allowed(void) {
     min_speed = 5.0f * 0.44704f;
   }
 #endif
+#ifdef WRX_SHIFT_REPLAY
+  wrx_shift_replay_only();
+  const bool in_gear = !safety.wrx_neutral && safety.wrx_gear && !safety.wrx_clutch;
+  const bool drive = in_gear || wrx_shift_held();
+#endif
   return safety.wrx_main_qualified && safety.controls_allowed_lateral && safety.heartbeat_engaged_mads &&
-         safety.wrx_dashboard && !brake_blocks && !safety.wrx_neutral && safety.wrx_gear && !safety.wrx_clutch && (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= min_speed);
+         safety.wrx_dashboard && !brake_blocks &&
+#ifdef WRX_SHIFT_REPLAY
+         drive &&
+#else
+         !safety.wrx_neutral && safety.wrx_gear && !safety.wrx_clutch &&
+#endif
+         (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= min_speed);
 }

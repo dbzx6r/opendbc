@@ -127,7 +127,12 @@ class WrxMadsInterface(CarInterface):
   def _standby_minimum(self, cs):
     return (16 if self._holding else 20) * CV.MPH_TO_MS
 
+  def _standby_shift(self, prev, cs, can_packets):
+    # Device policy requires confirmed forward gear. Replay overrides only this decision.
+    return False
+
   def update(self, can_packets):
+    prev = self.CS.out
     pt, alt, cam = (self.can_parsers[b] for b in (Bus.pt, Bus.alt, Bus.cam))
     status = alt.vl["Cruise_Status"]
     prior = status["WRX_Gear_Indicator"], status["Clutch_Depressed"], pt.vl["Throttle"]["Neutral"]
@@ -217,10 +222,12 @@ class WrxMadsInterface(CarInterface):
       cs.gearShifter = Gear.neutral
     elif healthy and cs.wrxStandbyDrive:
       cs.gearShifter = Gear.drive
+    cs.wrxStandbyShift = self._standby_shift(prev, cs, can_packets)
     # A clipped inactive angle cannot represent the wheel outside the sender's range.
     angle_in_range = abs(cs.steeringAngleDeg) <= self.CC.p.ANGLE_LIMITS.STEER_ANGLE_MAX
     cs.blockPcmEnable |= (not self._clear or not cs.cruiseState.available or not dash["Cruise_On"] or not dash["Display_Own_Car"] or
-                          not angle_in_range or cs.cruiseState.nonAdaptive or cs.gearShifter != Gear.drive or min(cs.vEgoRaw, cs.vEgo) < minimum or
+                          not angle_in_range or cs.cruiseState.nonAdaptive or (cs.gearShifter != Gear.drive and not cs.wrxStandbyShift) or
+                          min(cs.vEgoRaw, cs.vEgo) < minimum or
                           cs.seatbeltUnlatched or cs.doorOpen or cs.espDisabled or cs.espActive or cs.parkingBrake)
     # Keep the timing adjustment through a brake-only wait, never across
     # a shift, override, main-off or fault. It carries no steering target.
@@ -229,6 +236,7 @@ class WrxMadsInterface(CarInterface):
     cs.blockPcmEnable |= not self._brake_allows_standby(cs)
     if cs.blockPcmEnable:
       self._holding = False
+      cs.wrxStandbyShift = False
     return cs
 
   def apply(self, c, now_nanos=None):

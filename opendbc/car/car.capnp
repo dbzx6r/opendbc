@@ -211,6 +211,7 @@ struct CarState {
   # gear
   gearShifter @14 :GearShifter;
   wrxStandbyDrive @62 :Bool;  # WRX 6MT forward gear confirmed independently of ACC
+  wrxStandbyShift @63 :Bool;  # Continuing a clutch-down request in shift replay only
 
   # button presses
   buttonEvents @11 :List(ButtonEvent);

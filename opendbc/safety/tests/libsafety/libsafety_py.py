@@ -13,6 +13,7 @@ from opendbc.safety import LEN_TO_DLC
 libsafety_dir = os.path.dirname(os.path.abspath(__file__))
 # Run test.sh in a separate invocation for the non-bootable replay profile.
 WRX_RESTART_REPLAY = os.environ.get("SAFETY_WRX_RESTART_REPLAY") == "1"
+WRX_SHIFT_REPLAY = os.environ.get("SAFETY_WRX_SHIFT_REPLAY") == "1"
 
 
 @cache
@@ -24,7 +25,7 @@ def single_precision_flags() -> list[str]:
   return [flag] if result.returncode == 0 else []
 
 
-def _build_libsafety(release: bool = False, *, wrx_restart_replay: bool = False) -> str:
+def _build_libsafety(release: bool = False, *, wrx_restart_replay: bool = WRX_RESTART_REPLAY, wrx_shift_replay: bool = WRX_SHIFT_REPLAY) -> str:
   """Compile libsafety.so to a temp file and return its path."""
   root = str(Path(libsafety_dir).parents[3])
   safety_c = os.path.join(libsafety_dir, "safety.c")
@@ -45,8 +46,12 @@ def _build_libsafety(release: bool = False, *, wrx_restart_replay: bool = False)
   cflags += ldflags
   if not release:
     cflags += ['-DALLOW_DEBUG']
-  if wrx_restart_replay:
+  # Use the selected profile for the development compile test and the
+  # library being exercised. Release checks always use the device policy.
+  if not release and wrx_restart_replay:
     cflags += ['-DWRX_RESTART_REPLAY']
+  if not release and wrx_shift_replay:
+    cflags += ['-DWRX_SHIFT_REPLAY']
 
   fd, safety_os = tempfile.mkstemp(suffix='.os', dir=libsafety_dir)
   os.close(fd)
@@ -64,6 +69,7 @@ def cdef_from_files(*paths: Path) -> str:
   # cffi sizes an enum as int, but the packed enums of the MADS state are one byte in C
   source = re.sub(r"typedef enum __attribute__\(\(packed\)\) \{[^}]*\} (\w+);", r"typedef uint8_t \1;", source)
   source = re.sub(r"__attribute__\(\(.*\)\)", "", source)
+  source = re.sub(r"^#(?:if|endif)\b.*$", "", source, flags=re.MULTILINE)
 
   # Keep integer constants, type declarations, and function signatures, including definitions.
   constants = re.findall(r"^#define \w+ \d+[UuLl]*[ \t]*$", source, re.MULTILINE)
@@ -96,7 +102,7 @@ def load(path):
 
 def __getattr__(name):
   if name == "libsafety":
-    load(_build_libsafety(wrx_restart_replay=WRX_RESTART_REPLAY))
+    load(_build_libsafety())
     return libsafety
   raise AttributeError(name)
 

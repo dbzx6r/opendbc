@@ -6,7 +6,7 @@ from opendbc.car.lateral import (apply_driver_steer_torque_limits, apply_steer_a
                                common_fault_avoidance, get_max_angle_delta_vm)
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.subaru import subarucan
-from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags, wrx_shift_in_progress
+from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags, wrx_mads_shift, wrx_shift_in_progress
 from opendbc.car.vehicle_model import VehicleModel
 
 # FIXME: These limits aren't exact. The real limit is more than likely over a larger time period and
@@ -64,7 +64,7 @@ class CarController(CarControllerBase):
       forward = CS.out.gearShifter == structs.CarState.GearShifter.drive and not CS.out.carNotReady
       # The double-clutch gap preserves the session only. Never request
       # steering with the clutch up in neutral, even on a stale command.
-      clutch_down = CS.out.carNotReady and wrx_shift_in_progress(CS.out)
+      clutch_down = CS.out.carNotReady and (wrx_shift_in_progress(CS.out) or (CC.wrxMadsMonoTime != 0 and wrx_mads_shift(CS.out)))
       lat_active = (lat_active and (forward or clutch_down) and
                     self._wrx_cruise_allowed(CS.out, CC) and
                     not CS.out.accFaulted and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent and
