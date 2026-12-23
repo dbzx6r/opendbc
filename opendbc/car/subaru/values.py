@@ -237,7 +237,7 @@ WRX_CARS = {CAR.SUBARU_WRX_2024, CAR.SUBARU_WRX_2026}
 
 
 def wrx_mads_shift(cs: CarState) -> bool:
-  # Separate from confirmed drive. Only the replay interface can raise this flag.
+  # Separate from confirmed drive. Only a qualifying independent shift can raise this flag.
   return (cs.wrxStandbyShift and cs.carNotReady and not cs.wrxStandbyDrive and not cs.blockPcmEnable and
           not cs.cruiseState.enabled and cs.cruiseState.wrxMainQualified and not cs.brakePressed and not cs.standstill and
           cs.gearShifter in (CarState.GearShifter.neutral, CarState.GearShifter.unknown))

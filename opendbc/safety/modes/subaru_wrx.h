@@ -10,6 +10,8 @@ extern void wrx_replay_only(void);
 #ifdef WRX_SHIFT_REPLAY
 // Provided only by the test library and the non-bootable H7 emulator.
 extern void wrx_shift_replay_only(void);
+#endif
+#ifdef WRX_SHIFT_ENABLED
 #define WRX_SHIFT_LIMIT_US 3000000U
 #endif
 
@@ -111,7 +113,7 @@ static WrxCruiseOutcome subaru_wrx_cruise_frame(WrxCruiseMonitor *state, const C
 
 // The WRX observes main on 0x22C. Never use this edge to enter ACC.
 static void wrx_revoke(void) {
-#ifdef WRX_SHIFT_REPLAY
+#ifdef WRX_SHIFT_ENABLED
   safety.wrx_shift = WRX_SHIFT_IDLE;
 #endif
   safety.wrx_restart = WRX_RESTART_WAIT;
@@ -145,14 +147,14 @@ static bool wrx_driver_override(void) {
 static bool wrx_can_wait_for_lkas(void) {
   return safety.wrx_main_qualified && safety.wrx_cruise.main_on && safety.wrx_dashboard &&
          safety.controls_allowed_lateral && safety.heartbeat_engaged_mads && !safety.controls_allowed &&
-         !safety.wrx_cancel && !safety.wrx_cruise.acc && !safety.wrx_request_prev &&
+         !safety.wrx_cancel && !safety.wrx_cruise.acc && !safety.wrx_request_prev && !safety.wrx_interrupted &&
          !wrx_driver_override() && !safety.wrx_override_pending && !safety.brake_pressed &&
          !safety.wrx_direction_ambiguous && safety.wrx_gear && !safety.wrx_neutral && !safety.wrx_clutch &&
          safety.vehicle_moving && (vehicle_speed_ms(safety.vehicle_speed.values[0]) < (16.0f * 0.44704f)) &&
          (safety_get_ts_elapsed(safety_ts, safety.wrx_lkas_ready_ts) < 2000000U);
 }
 
-#ifdef WRX_SHIFT_REPLAY
+#ifdef WRX_SHIFT_ENABLED
 // Same hold speed and shift timeout as ACC. Only a previously active
 // independent request can carry through a clutch-down interval.
 static bool wrx_shift_fresh(void) {
@@ -167,6 +169,22 @@ static bool wrx_shift_held(void) {
          (safety_get_ts_elapsed(safety_ts, safety.wrx_shift_start_ts) < WRX_SHIFT_LIMIT_US);
 }
 #endif
+
+static bool wrx_independent_motion(void) {
+  float min_speed = (safety.wrx_request_prev ? 16.0f : 20.0f) * 0.44704f;
+#ifdef WRX_RESTART_ENABLED
+  if (safety.wrx_restart == WRX_RESTART_LAUNCH) {
+    min_speed = 5.0f * 0.44704f;
+  }
+#endif
+  const bool in_gear = !safety.wrx_neutral && safety.wrx_gear && !safety.wrx_clutch;
+#ifdef WRX_SHIFT_ENABLED
+  const bool drive = in_gear || wrx_shift_held();
+#else
+  const bool drive = in_gear;
+#endif
+  return drive && (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= min_speed);
+}
 
 static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
   // The common RX hook does not dispatch malformed lengths.
@@ -189,7 +207,7 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
   bool inhibit = false;
   if (msg->addr == MSG_SUBARU_Steering_Torque) {
     // A brief override and release can both arrive between two angle commands.
-    if (wrx_driver_override() && safety.wrx_request_prev) {
+    if (wrx_driver_override() && (safety.wrx_request_prev || safety.wrx_interrupted)) {
       safety.wrx_override_pending = true;
     }
     inhibit = GET_BIT(msg, 12U) || GET_BIT(msg, 28U) || GET_BIT(msg, 29U);
@@ -197,7 +215,7 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     inhibit = (GET_BYTES_LE(msg, 2, 2) & 0x1FFFU) == 0U;
     safety.wrx_neutral = GET_BIT(msg, 31U);
   } else if (msg->addr == 0x241U) {
-#ifdef WRX_SHIFT_REPLAY
+#ifdef WRX_SHIFT_ENABLED
     if ((safety.wrx_shift == WRX_SHIFT_ARMED) && !safety.wrx_clutch && GET_BIT(msg, 47U) &&
         safety.wrx_gear && !safety.wrx_neutral && wrx_shift_fresh()) {
       safety.wrx_shift = WRX_SHIFT_HELD;
@@ -325,7 +343,7 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
       safety.wrx_restart = disconnected ? WRX_RESTART_STOPPED : WRX_RESTART_MOVING;
     }
   }
-#ifdef WRX_SHIFT_REPLAY
+#ifdef WRX_SHIFT_ENABLED
   if (safety.wrx_shift == WRX_SHIFT_HELD) {
     if (!wrx_shift_held()) {
       safety.wrx_shift = WRX_SHIFT_IDLE;
@@ -335,6 +353,14 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     safety.wrx_shift = WRX_SHIFT_IDLE;
   }
 #endif
+  // A speed or driveline interruption can begin and end between host
+  // commands. Treat resumption as a first request, even if the host missed
+  // the interruption. Preserve the last active indication for driver override
+  // and EyeSight Ready until an inactive submission.
+  if (safety.wrx_request_prev && !safety.wrx_cruise.acc && !wrx_independent_motion()) {
+    safety.wrx_interrupted = true;
+    safety.wrx_request_prev = false;
+  }
 }
 
 static bool wrx_lateral_allowed(void) {
@@ -355,24 +381,12 @@ static bool wrx_lateral_allowed(void) {
   }
   const bool brake_blocks = safety.brake_pressed && (!safety.wrx_request_prev ||
                             safety.m_mads_state.disengage_lateral_on_brake || safety.m_mads_state.pause_lateral_on_brake);
-  float min_speed = (safety.wrx_request_prev ? 16.0f : 20.0f) * 0.44704f;
 #ifdef WRX_RESTART_REPLAY
   wrx_replay_only();
-  if (safety.wrx_restart == WRX_RESTART_LAUNCH) {
-    min_speed = 5.0f * 0.44704f;
-  }
 #endif
 #ifdef WRX_SHIFT_REPLAY
   wrx_shift_replay_only();
-  const bool in_gear = !safety.wrx_neutral && safety.wrx_gear && !safety.wrx_clutch;
-  const bool drive = in_gear || wrx_shift_held();
 #endif
   return safety.wrx_main_qualified && safety.controls_allowed_lateral && safety.heartbeat_engaged_mads &&
-         safety.wrx_dashboard && !brake_blocks &&
-#ifdef WRX_SHIFT_REPLAY
-         drive &&
-#else
-         !safety.wrx_neutral && safety.wrx_gear && !safety.wrx_clutch &&
-#endif
-         (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= min_speed);
+         safety.wrx_dashboard && !brake_blocks && wrx_independent_motion();
 }

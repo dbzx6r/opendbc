@@ -11,9 +11,10 @@ from cffi import FFI
 from opendbc.safety import LEN_TO_DLC
 
 libsafety_dir = os.path.dirname(os.path.abspath(__file__))
-# Run test.sh in a separate invocation for the non-bootable replay profile.
-WRX_RESTART_REPLAY = os.environ.get("SAFETY_WRX_RESTART_REPLAY") == "1"
-WRX_SHIFT_REPLAY = os.environ.get("SAFETY_WRX_SHIFT_REPLAY") == "1"
+# Exercise the same compile selection as the WRX development application.
+WRX_CONTINUITY = os.environ.get("SAFETY_WRX_CONTINUITY") == "1"
+WRX_RESTART_REPLAY = WRX_CONTINUITY or os.environ.get("SAFETY_WRX_RESTART_REPLAY") == "1"
+WRX_SHIFT_REPLAY = WRX_CONTINUITY or os.environ.get("SAFETY_WRX_SHIFT_REPLAY") == "1"
 
 
 @cache
@@ -25,7 +26,8 @@ def single_precision_flags() -> list[str]:
   return [flag] if result.returncode == 0 else []
 
 
-def _build_libsafety(release: bool = False, *, wrx_restart_replay: bool = WRX_RESTART_REPLAY, wrx_shift_replay: bool = WRX_SHIFT_REPLAY) -> str:
+def _build_libsafety(release: bool = False, *, wrx_restart_replay: bool = WRX_RESTART_REPLAY, wrx_shift_replay: bool = WRX_SHIFT_REPLAY,
+                     wrx_continuity: bool = WRX_CONTINUITY) -> str:
   """Compile libsafety.so to a temp file and return its path."""
   root = str(Path(libsafety_dir).parents[3])
   safety_c = os.path.join(libsafety_dir, "safety.c")
@@ -48,10 +50,14 @@ def _build_libsafety(release: bool = False, *, wrx_restart_replay: bool = WRX_RE
     cflags += ['-DALLOW_DEBUG']
   # Use the selected profile for the development compile test and the
   # library being exercised. Release checks always use the device policy.
-  if not release and wrx_restart_replay:
-    cflags += ['-DWRX_RESTART_REPLAY']
-  if not release and wrx_shift_replay:
-    cflags += ['-DWRX_SHIFT_REPLAY']
+  if not release:
+    if wrx_continuity:
+      cflags += ['-DWRX_MADS_VALIDATION', '-DWRX_MADS_CONTINUITY']
+    else:
+      if wrx_restart_replay:
+        cflags += ['-DWRX_RESTART_REPLAY']
+      if wrx_shift_replay:
+        cflags += ['-DWRX_SHIFT_REPLAY']
 
   fd, safety_os = tempfile.mkstemp(suffix='.os', dir=libsafety_dir)
   os.close(fd)

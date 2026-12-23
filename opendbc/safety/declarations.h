@@ -4,6 +4,20 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+// Only the opt-in WRX development application has both policies on hardware.
+// A normal board build and the test-only link guards remain separate.
+#ifdef WRX_MADS_CONTINUITY
+#if !defined(ALLOW_DEBUG) || !defined(WRX_MADS_VALIDATION) || defined(WRX_SHIFT_REPLAY) || defined(WRX_RESTART_REPLAY)
+#error Invalid WRX continuity configuration
+#endif
+#endif
+#if defined(WRX_SHIFT_REPLAY) || defined(WRX_MADS_CONTINUITY)
+#define WRX_SHIFT_ENABLED
+#endif
+#if defined(WRX_RESTART_REPLAY) || defined(WRX_MADS_CONTINUITY)
+#define WRX_RESTART_ENABLED
+#endif
+
 #include "opendbc/safety/can.h"
 #include "opendbc/safety/sunnypilot/mads_declarations.h"
 
@@ -392,6 +406,7 @@ typedef struct {
   bool wrx_main_qualified;
   bool wrx_cancel;
   bool wrx_request_prev;
+  bool wrx_interrupted;
   bool wrx_override_pending;
   bool wrx_stopped_repeat;
   bool wrx_dashboard;
@@ -400,7 +415,7 @@ typedef struct {
   bool wrx_neutral;
   bool wrx_direction_ambiguous;
   WrxRestart wrx_restart;
-#if defined(WRX_SHIFT_REPLAY) || defined(WRX_SHIFT_TEST_LAYOUT)
+#if defined(WRX_SHIFT_ENABLED) || defined(WRX_SHIFT_TEST_LAYOUT)
   WrxShift wrx_shift;
   uint32_t wrx_shift_start_ts;
   uint32_t wrx_shift_request_ts;

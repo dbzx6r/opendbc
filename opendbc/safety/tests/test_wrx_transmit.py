@@ -47,6 +47,49 @@ class TestWrxTransmit(WrxMadsFixture):
     self.assertTrue(self.safety.safety_controls_allowed_mads())
     self.assertFalse(self.safety.get_controls_allowed())
 
+  def test_no_inactive_command_before_restart(self):
+    # A stationary sample breaks physical continuity even if no inactive
+    # command reached the TX hook. Challenge the brake and wheel independently.
+    for brake, angle in ((True, 0), (False, 30), (True, 30)):
+      with self.subTest(brake=brake, angle=angle):
+        self.active()
+        self.cycle(moving=True)
+        self.cycle(clutch=True)
+        self.cycle(clutch=True)
+        self.cycle(moving=True, speed_kph=12, brake=brake)
+        self.rx("Steering_2", 0, Steering_Angle=angle)
+        self.assertTrue(self.safety.safety_controls_allowed_mads())
+        self.assertFalse(self.request(True, 0))
+        for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+          self.assertFalse(state.wrx_request_prev)
+
+  def test_interrupted_request_cannot_mask_override_or_eyesight(self):
+    self.active()
+    self.rx("ES_LKAS_State", 2, LKAS_Dash_State=1)
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+    self.active()
+    self.cycle(moving=True, speed_kph=14)
+    self.rx("Steering_Torque", 0, Steer_Torque_Sensor=81)
+    self.rx("Steering_Torque", 0)
+    self.cycle(moving=True)
+    for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+      self.assertTrue(state.wrx_override_pending)
+    self.assertFalse(self.request())
+    self.assertTrue(self.request(False))
+    self.assertTrue(self.request())
+
+  def test_no_inactive_command_during_creep(self):
+    self.launch()
+    self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY)
+    self.cycle(moving=True, speed_kph=141 * 0.057)
+    for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+      self.assertFalse(state.wrx_request_prev)
+    self.cycle(moving=True, speed_kph=142 * 0.057)
+    self.rx("Steering_2", 0, Steering_Angle=30)
+    self.assertFalse(self.request(True, 0))
+    self.assertTrue(self.request(False, 30))
+    self.assertEqual(self.request(True, 30), libsafety_py.WRX_RESTART_REPLAY)
+
   def test_launch_first_angle_limits(self):
     # Challenge Panda directly while the VM speed history still includes zero.
     # Vary the last command and wheel separately to isolate the two step checks.

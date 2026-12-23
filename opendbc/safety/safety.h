@@ -461,7 +461,7 @@ void safety_heartbeat(bool engaged) {
 // Host engagement is an input to the existing mismatch check, never a grant.
 void safety_heartbeat_mads(bool engaged) {
   if (!engaged) {
-#ifdef WRX_SHIFT_REPLAY
+#ifdef WRX_SHIFT_ENABLED
     safety_a.state.wrx_shift = WRX_SHIFT_IDLE;
     safety_b.state.wrx_shift = WRX_SHIFT_IDLE;
 #endif

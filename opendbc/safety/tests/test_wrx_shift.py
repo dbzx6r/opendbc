@@ -181,6 +181,30 @@ class TestWrxShift(WrxMadsFixture):
         self.gear(2, True)
         self.check_shift()
 
+  def test_missed_withdrawal_cannot_carry_through_shift_or_speed_dip(self):
+    for event in ("brake", "release", "speed"):
+      with self.subTest(event=event):
+        self.rolling()
+        if event == "speed":
+          self.wheels(451)
+          self.wheels(452)
+        else:
+          self.gear(0, True)
+          if event == "brake":
+            self.rx("Brake_Status", 1, Brake=1)
+          else:
+            self.gear(0, False)
+          self.gear(2, False)
+        # No inactive TX between interruption and gear/speed recovery.
+        for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+          self.assertFalse(state.wrx_request_prev)
+        self.rx("Steering_2", 0, Steering_Angle=30 if event == "release" else 0)
+        self.assertFalse(self.request())
+        self.rx("Steering_2", 0)
+        self.assertTrue(self.request(False))
+        self.cycle(moving=True)
+        self.assertTrue(self.request())
+
   def test_first_inhibiting_frame_blocks_shift(self):
     for name, bus, fields in (
       ("Cruise_Status", 1, {"WRX_Gear_Indicator": 7, "Clutch_Depressed": 1}),

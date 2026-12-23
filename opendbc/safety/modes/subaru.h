@@ -172,6 +172,7 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
       safety.wrx_stopped_repeat = false;
       if (!lkas_request && !violation) {
         safety.wrx_override_pending = false;
+        safety.wrx_interrupted = false;
       }
       safety.wrx_request_prev = lkas_request && !violation;
       // Only a new independent TX can start a restart history. A prior
@@ -179,7 +180,7 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
       if ((safety.wrx_restart == WRX_RESTART_WAIT) && safety.wrx_request_prev && !safety.wrx_cruise.acc) {
         safety.wrx_restart = WRX_RESTART_REQUESTED;
       }
-#ifdef WRX_SHIFT_REPLAY
+#ifdef WRX_SHIFT_ENABLED
       if (!safety.wrx_request_prev || safety.wrx_cruise.acc || safety.brake_pressed) {
         safety.wrx_shift = WRX_SHIFT_IDLE;
       } else {
