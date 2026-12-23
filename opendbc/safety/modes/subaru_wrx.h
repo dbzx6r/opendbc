@@ -13,6 +13,10 @@ extern void wrx_shift_replay_only(void);
 #endif
 #ifdef WRX_SHIFT_ENABLED
 #define WRX_SHIFT_LIMIT_US 3000000U
+#define WRX_SHIFT_NEUTRAL_US 150000U
+// 20 Hz gear indication trailed clutch release by 3-4 reports on the WRX.
+// End the wait before the fifth interval, even with no new CAN.
+#define WRX_SHIFT_RELEASE_US 250000U
 #endif
 
 static uint32_t subaru_get_checksum(const CANPacket_t *msg);
@@ -176,16 +180,70 @@ static bool wrx_can_wait_for_lkas(void) {
 // Only a previously active independent request can carry through
 // clutch-down. The lower in-gear restart speed never qualifies a shift.
 static bool wrx_shift_fresh(void) {
-  return safety.wrx_request_prev && !safety.wrx_override_pending && !safety.brake_pressed &&
+  bool history = safety.wrx_request_prev;
+#ifdef WRX_MADS_CONTINUITY
+  // An inactive TX during a qualified neutral pause carries no angle.
+  history = history || (safety.wrx_shift == WRX_SHIFT_NEUTRAL) ||
+            ((safety.wrx_shift == WRX_SHIFT_SECOND) && safety.wrx_shift_inactive);
+#endif
+  return history && !safety.wrx_override_pending && !safety.brake_pressed &&
          (safety.wrx_restart == WRX_RESTART_MOVING) &&
          (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= WRX_SHIFT_SPEED) &&
          (safety_get_ts_elapsed(safety_ts, safety.wrx_shift_request_ts) < 100000U);
 }
 
-static bool wrx_shift_held(void) {
-  return (safety.wrx_shift == WRX_SHIFT_HELD) && safety.wrx_clutch && wrx_shift_fresh() &&
-         (safety_get_ts_elapsed(safety_ts, safety.wrx_shift_start_ts) < WRX_SHIFT_LIMIT_US);
+static bool wrx_shift_current(void) {
+  return wrx_shift_fresh() && (safety_get_ts_elapsed(safety_ts, safety.wrx_shift_start_ts) < WRX_SHIFT_LIMIT_US);
 }
+
+static bool wrx_shift_held(void) {
+  bool valid = (safety.wrx_shift == WRX_SHIFT_HELD) && safety.wrx_clutch;
+#ifdef WRX_MADS_CONTINUITY
+  if (safety.wrx_shift == WRX_SHIFT_SECOND) {
+    valid = safety.wrx_clutch;
+  } else if (safety.wrx_shift == WRX_SHIFT_RELEASE) {
+    valid = !safety.wrx_clutch && !safety.wrx_gear && !safety.wrx_neutral &&
+            (safety_get_ts_elapsed(safety_ts, safety.wrx_shift_release_ts) < WRX_SHIFT_RELEASE_US);
+  } else {
+    // Original clutch press or no active shift.
+  }
+#endif
+  return valid && wrx_shift_current();
+}
+
+#ifdef WRX_MADS_CONTINUITY
+static bool wrx_neutral_pause(void) {
+  return (safety.wrx_shift == WRX_SHIFT_NEUTRAL) && !safety.wrx_clutch && !safety.wrx_gear &&
+         safety.wrx_neutral && !wrx_driver_override() && wrx_shift_current() &&
+         (safety_get_ts_elapsed(safety_ts, safety.wrx_shift_release_ts) < WRX_SHIFT_NEUTRAL_US);
+}
+
+// Evaluate using the previous clutch, gear and neutral samples. A positive
+// gear on release is handled by the ordinary in-gear policy.
+static void wrx_shift_edge(bool down, uint32_t gear) {
+  if (safety.wrx_shift == WRX_SHIFT_NEUTRAL) {
+    if (down && (gear == 0U) && safety.wrx_shift_inactive && wrx_neutral_pause()) {
+      safety.wrx_shift = WRX_SHIFT_SECOND;
+      safety.wrx_shift_release_ts = safety_ts;
+    }
+  } else if (((safety.wrx_shift == WRX_SHIFT_HELD) || (safety.wrx_shift == WRX_SHIFT_SECOND)) &&
+             !down && (gear == 0U) && !safety.wrx_gear && safety.wrx_shift_saw_neutral &&
+             safety.wrx_request_prev && wrx_shift_held()) {
+    safety.wrx_shift_release_ts = safety_ts;
+    if (!safety.wrx_neutral) {
+      safety.wrx_shift = WRX_SHIFT_RELEASE;
+    } else if (safety.wrx_shift == WRX_SHIFT_HELD) {
+      safety.wrx_shift = WRX_SHIFT_NEUTRAL;
+      safety.wrx_shift_inactive = false;
+    } else {
+      // A second release in neutral cannot extend the shift.
+      safety.wrx_shift = WRX_SHIFT_IDLE;
+    }
+  } else {
+    // Not a qualifying transition.
+  }
+}
+#endif
 #endif
 
 static bool wrx_independent_motion(void) {
@@ -222,15 +280,21 @@ static void wrx_update_inhibits(const CANPacket_t *msg, bool waiting) {
     inhibit = (GET_BYTES_LE(msg, 2, 2) & 0x1FFFU) == 0U;
     safety.wrx_neutral = GET_BIT(msg, 31U);
   } else if (msg->addr == 0x241U) {
+    const uint32_t gear = (msg->data[4] >> 3U) & 7U;
+    const bool down = GET_BIT(msg, 47U);
 #ifdef WRX_SHIFT_ENABLED
-    if ((safety.wrx_shift == WRX_SHIFT_ARMED) && !safety.wrx_clutch && GET_BIT(msg, 47U) &&
+#ifdef WRX_MADS_CONTINUITY
+    wrx_shift_edge(down, gear);
+#endif
+    if ((safety.wrx_shift == WRX_SHIFT_ARMED) && !safety.wrx_clutch && down &&
         safety.wrx_gear && !safety.wrx_neutral && wrx_shift_fresh()) {
       safety.wrx_shift = WRX_SHIFT_HELD;
       safety.wrx_shift_start_ts = safety_ts;
+      safety.wrx_shift_saw_neutral = false;
+      safety.wrx_shift_inactive = false;
     }
 #endif
-    safety.wrx_clutch = GET_BIT(msg, 47U);
-    const uint32_t gear = (msg->data[4] >> 3U) & 7U;
+    safety.wrx_clutch = down;
     safety.wrx_gear = (gear >= 1U) && (gear <= 6U);
     inhibit = gear == 7U;
   } else if (msg->addr == 0x22DU) {
@@ -355,9 +419,22 @@ static void wrx_update_motion(const CANPacket_t *msg) {
     // Only a wheel report may advance the restart history.
   }
 #ifdef WRX_SHIFT_ENABLED
-  if (safety.wrx_shift == WRX_SHIFT_HELD) {
+  if (safety.wrx_shift >= WRX_SHIFT_HELD) {
+#ifdef WRX_MADS_CONTINUITY
+    if (safety.wrx_shift == WRX_SHIFT_NEUTRAL) {
+      if (!wrx_neutral_pause()) {
+        safety.wrx_shift = WRX_SHIFT_IDLE;
+      }
+    } else if (wrx_driver_override()) {
+      safety.wrx_shift = WRX_SHIFT_IDLE;
+    } else
+#endif
     if (!wrx_shift_held()) {
       safety.wrx_shift = WRX_SHIFT_IDLE;
+    } else if (safety.wrx_gear || safety.wrx_neutral) {
+      safety.wrx_shift_saw_neutral = !safety.wrx_gear;
+    } else {
+      // No change to the active shift.
     }
   } else if (safety.wrx_clutch || !safety.wrx_gear || safety.wrx_neutral || safety.brake_pressed ||
              safety.wrx_override_pending || (safety.wrx_restart == WRX_RESTART_WAIT)) {

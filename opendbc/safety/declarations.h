@@ -318,6 +318,9 @@ typedef enum __attribute__((packed)) {
   WRX_SHIFT_IDLE,
   WRX_SHIFT_ARMED,
   WRX_SHIFT_HELD,
+  WRX_SHIFT_NEUTRAL,
+  WRX_SHIFT_SECOND,
+  WRX_SHIFT_RELEASE,
 } WrxShift;
 #endif
 
@@ -421,6 +424,9 @@ typedef struct {
   WrxShift wrx_shift;
   uint32_t wrx_shift_start_ts;
   uint32_t wrx_shift_request_ts;
+  uint32_t wrx_shift_release_ts;
+  bool wrx_shift_saw_neutral;
+  bool wrx_shift_inactive;
 #endif
   uint32_t wrx_inhibits;
   WrxLkasHold wrx_lkas_hold;

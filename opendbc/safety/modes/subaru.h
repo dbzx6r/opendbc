@@ -170,6 +170,13 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     }
     violation = steer_angle_cmd_checks_vm_allowed(desired_angle, lkas_request, SUBARU_ANGLE_STEERING_LIMITS, SUBARU_STEERING_PARAMS, lateral_allowed);
     if (safety.m_mads_state.system_enabled) {
+#ifdef WRX_MADS_CONTINUITY
+      // Capture the withdrawal before clearing any pending override. Only
+      // neutral pause TXs can preserve a shift without an active request.
+      const bool pause = !lkas_request && !violation && !safety.wrx_cruise.acc && wrx_neutral_pause();
+      const bool pending = !lkas_request && !violation && !safety.wrx_cruise.acc && safety.wrx_shift_inactive &&
+                           (safety.wrx_shift == WRX_SHIFT_SECOND) && wrx_shift_held();
+#endif
       safety.wrx_stopped_repeat = false;
       if (!lkas_request && !violation) {
         safety.wrx_override_pending = false;
@@ -182,11 +189,24 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
         safety.wrx_restart = WRX_RESTART_REQUESTED;
       }
 #ifdef WRX_SHIFT_ENABLED
+#ifdef WRX_MADS_CONTINUITY
+      if (pause) {
+        safety.wrx_shift_inactive = true;
+        safety.wrx_shift_request_ts = safety_ts;
+      } else if (pending) {
+        // Inactive ticks cannot extend the deadline for a fresh second request.
+      } else
+#endif
       if (!safety.wrx_request_prev || safety.wrx_cruise.acc || safety.brake_pressed) {
         safety.wrx_shift = WRX_SHIFT_IDLE;
       } else {
         safety.wrx_shift_request_ts = safety_ts;
-        if (!safety.wrx_clutch) {
+        safety.wrx_shift_inactive = false;
+        bool arm = !safety.wrx_clutch;
+#ifdef WRX_MADS_CONTINUITY
+        arm = arm && (safety.wrx_shift != WRX_SHIFT_RELEASE);
+#endif
+        if (arm) {
           safety.wrx_shift = WRX_SHIFT_ARMED;
         }
       }

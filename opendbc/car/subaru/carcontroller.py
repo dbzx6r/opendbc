@@ -62,10 +62,11 @@ class CarController(CarControllerBase):
       # Stop requests on the first steering frame even if controls still
       # carries latActive from the previous cycle.
       forward = CS.out.gearShifter == structs.CarState.GearShifter.drive and not CS.out.carNotReady
-      # The double-clutch gap preserves the session only. Never request
-      # steering with the clutch up in neutral, even on a stale command.
-      clutch_down = CS.out.carNotReady and (wrx_shift_in_progress(CS.out) or (CC.wrxMadsMonoTime != 0 and wrx_mads_shift(CS.out)))
-      lat_active = (lat_active and (forward or clutch_down) and
+      # The independent shift may include a short wait for the gear
+      # indicator. Neither path steers with the clutch up in neutral.
+      shifting = ((CS.out.carNotReady and wrx_shift_in_progress(CS.out)) or
+                  (CC.wrxMadsMonoTime != 0 and wrx_mads_shift(CS.out)))
+      lat_active = (lat_active and (forward or shifting) and
                     self._wrx_cruise_allowed(CS.out, CC) and
                     not CS.out.accFaulted and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent and
                     not CS.out.blockPcmEnable and CS.out.canValid and not CS.out.canTimeout)

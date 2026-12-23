@@ -211,7 +211,9 @@ struct CarState {
   # gear
   gearShifter @14 :GearShifter;
   wrxStandbyDrive @62 :Bool;  # WRX 6MT forward gear confirmed independently of ACC
-  wrxStandbyShift @63 :Bool;  # Continuing a clutch-down request in shift replay only
+  wrxStandbyShift @63 :Bool;  # Continuing an independently authorized rolling shift
+  wrxShiftRelease @64 :Bool;  # Neutral cleared, bounded wait for the gear indicator
+  wrxShiftPause @65 :Bool;    # Intermediate neutral release, no steering
 
   # button presses
   buttonEvents @11 :List(ButtonEvent);

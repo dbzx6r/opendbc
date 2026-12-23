@@ -29,6 +29,14 @@ class Restart(Enum):
   CREEP = 5
 
 
+class Shift(Enum):
+  IDLE = 0
+  FIRST = 1
+  NEUTRAL = 2
+  SECOND = 3
+  RELEASE = 4
+
+
 # Index matches sunnypilot MadsSteeringMode. Require an exact match,
 # including the brake policy, on both sides of the host/Panda boundary.
 WRX_MADS_MODES = (ALT.ENABLE_MADS, ALT.ENABLE_MADS | ALT.MADS_PAUSE_LATERAL_ON_BRAKE,
@@ -112,10 +120,14 @@ class WrxMadsInterface(CarInterface):
         if bus == pt.bus and addr == 0x40:
           neutral = next(neutrals)
           in_drive &= not neutral
+          self._shift_sample(stamp, gear, clutch, neutral, False)
         elif bus == alt.bus and addr == 0x241:
+          old_gear = gear
           gear, clutch = next(gears)
-          if in_drive and clutch and self.restart == Restart.MOVING and speed >= self.SHIFT_SPEED:
+          start = in_drive and clutch and self.restart == Restart.MOVING and speed >= self.SHIFT_SPEED
+          if start:
             shift_start = stamp
+          self._shift_sample(stamp, gear, clutch, neutral, start, old_gear)
           if not clutch:
             shift_start = None
           in_drive &= not clutch and 1 <= gear <= 6
@@ -135,6 +147,9 @@ class WrxMadsInterface(CarInterface):
           elif self.restart == Restart.MOVING or rolling:
             self.restart = Restart.STOPPED if not gear and (clutch or neutral) else Restart.MOVING
     return shift_start
+
+  def _shift_sample(self, stamp, gear, clutch, neutral, start, old_gear=None):
+    pass
 
   def _brake_allows_standby(self, cs):
     # Remain Active can continue a request through braking. After a
@@ -314,32 +329,27 @@ class WrxShiftInterface(WrxMadsInterface):
       self._shift.wrx_shift_start = None
       return False
 
-    # Only continue an independent request. A release, rejection or missing
-    # request cannot be followed by another start with the clutch still down.
-    if not (self._clear and self._holding and self.mads_active and self.lateral_allowed and self.CC.standby and
-            self.CC.last_angle_request and
-            self.restart == Restart.MOVING and not self._override_pending and not self._angle_rejected and
-            not cs.steeringPressed and not cs.brakePressed and cs.cruiseState.wrxMainQualified and
-            cs.gearShifter in (Gear.neutral, Gear.unknown)):
+    if not self._holding or not self.CC.standby or not self.CC.last_angle_request or not self._shift_inputs(cs, can_packets):
       return False
-
-    pt, alt = (self.can_parsers[b] for b in (Bus.pt, Bus.alt))
-    if not (wrx_standby_motion(cs, pt, alt, bool(self.CP.flags & SubaruFlags.HAS_BSM), can_packets) and
-            all(0 <= g <= 6 for g in _samples(alt, "Cruise_Status", "WRX_Gear_Indicator"))):
-      return False
-    wheels = (_samples(alt, "Wheel_Speeds", wheel) for wheel in ("FL", "FR", "RL", "RR"))
-    if (min(cs.vEgoRaw, cs.vEgo) < self.SHIFT_SPEED or
-        any(sum(values) * CV.KPH_TO_MS / 4 < self.SHIFT_SPEED for values in zip(*wheels, strict=True))):
-      return False
-
     if prev.wrxStandbyShift:
-      if not all(_samples(alt, "Cruise_Status", "Clutch_Depressed")):
+      if not all(_samples(self.can_parsers[Bus.alt], "Cruise_Status", "Clutch_Depressed")):
         return False
     else:
       if not prev.wrxStandbyDrive or prev.gearShifter != Gear.drive or prev.brakePressed:
         return False
       self._shift.wrx_shift_start = shift_start
     return self._shift_fresh(prev, cs, self._now)
+
+  def _shift_inputs(self, cs, can_packets):
+    pt, alt = (self.can_parsers[b] for b in (Bus.pt, Bus.alt))
+    wheels = (_samples(alt, "Wheel_Speeds", wheel) for wheel in ("FL", "FR", "RL", "RR"))
+    return (self._clear and self.mads_active and self.lateral_allowed and self.restart == Restart.MOVING and
+            not self._override_pending and not self._angle_rejected and not cs.steeringPressed and not cs.brakePressed and
+            cs.cruiseState.wrxMainQualified and cs.gearShifter in (Gear.neutral, Gear.unknown) and
+            wrx_standby_motion(cs, pt, alt, bool(self.CP.flags & SubaruFlags.HAS_BSM), can_packets) and
+            all(0 <= g <= 6 for g in _samples(alt, "Cruise_Status", "WRX_Gear_Indicator")) and
+            min(cs.vEgoRaw, cs.vEgo) >= self.SHIFT_SPEED and
+            all(sum(values) * CV.KPH_TO_MS / 4 >= self.SHIFT_SPEED for values in zip(*wheels, strict=True)))
 
   def apply(self, c, now_nanos=None):
     now = self._now if now_nanos is None else now_nanos
@@ -368,7 +378,94 @@ class WrxC2Interface(WrxShiftInterface, WrxRestartInterface):
     return super()._standby_minimum(cs)
 
 
-class WrxContinuityInterface(WrxC2Interface):
+class WrxC3Interface(WrxC2Interface):
   # C3 can carry an existing request down to normal entry speed. The
   # lower hold and restart floor still requires confirmed forward gear.
   SHIFT_SPEED = WrxC2Interface.ENTRY_SPEED
+
+
+class WrxContinuityInterface(WrxC3Interface):
+  """C4 preserves one observed shift, without treating a missing gear as drive."""
+  NEUTRAL_NS = 150_000_000  # Same double-clutch deadline as ACC.
+  RELEASE_NS = 250_000_000  # Four delayed 20 Hz gear reports, expire before the fifth.
+
+  def __init__(self, CP):
+    super().__init__(CP)
+    self.phase = Shift.IDLE
+    self._edge = 0
+    self._saw_neutral = self._withdrawn = False
+
+  def _shift_sample(self, stamp, gear, clutch, neutral, start, old_gear=None):
+    if start:
+      self.phase = Shift.FIRST
+      self._shift.wrx_shift_start = stamp
+      self._saw_neutral = self._withdrawn = False
+    if self.phase in (Shift.FIRST, Shift.SECOND):
+      if clutch:
+        if gear:
+          self._saw_neutral = False
+        elif neutral:
+          self._saw_neutral = True
+      elif old_gear == 0 and not gear and self._saw_neutral and self._holding:
+        self._edge = stamp
+        if not neutral:
+          self.phase = Shift.RELEASE
+        elif self.phase == Shift.FIRST:
+          self.phase = Shift.NEUTRAL
+        else:
+          self.phase = Shift.IDLE
+      else:
+        self.phase = Shift.IDLE
+    elif self.phase == Shift.NEUTRAL:
+      if gear or not neutral or not 0 <= stamp - self._edge < self.NEUTRAL_NS:
+        self.phase = Shift.IDLE
+      elif clutch:
+        self.phase = Shift.SECOND if self._withdrawn else Shift.IDLE
+        self._last_source = max(self._last_source, stamp)
+    elif self.phase == Shift.RELEASE and (gear or neutral or clutch):
+      self.phase = Shift.IDLE
+
+  def _shift_fresh(self, prev, cs, now):
+    if self.phase == Shift.NEUTRAL and not 0 <= now - self._edge < self.NEUTRAL_NS:
+      return False
+    if self.phase == Shift.RELEASE and not 0 <= now - self._edge < self.RELEASE_NS:
+      return False
+    start = self._shift.wrx_shift_start
+    return (self.phase != Shift.IDLE and start is not None and 0 <= now - start < 3_000_000_000 and
+            self._last_request > 0 and 0 <= now - self._last_request < 100_000_000)
+
+  def _standby_shift(self, prev, cs, can_packets, shift_start):
+    if self.phase == Shift.IDLE:
+      return False
+    prior = self._holding and self.CC.standby and self.CC.last_angle_request
+    # A non-sender tick can observe neutral before the first inactive
+    # transmission. The second press still requires that withdrawal.
+    paused = (self.phase == Shift.NEUTRAL and prev.wrxShiftPause) or (self.phase == Shift.SECOND and self._withdrawn)
+    entering = prev.wrxStandbyDrive and prev.gearShifter == Gear.drive and not prev.brakePressed and shift_start is not None
+    if not ((prev.wrxStandbyShift or prev.wrxShiftPause or entering) and (prior or paused) and
+            self._shift_inputs(cs, can_packets) and self._shift_fresh(prev, cs, self._now)):
+      self.phase = Shift.IDLE
+      return False
+    cs.wrxShiftPause = self.phase == Shift.NEUTRAL
+    cs.wrxShiftRelease = self.phase == Shift.RELEASE
+    return not cs.wrxShiftPause
+
+  def apply(self, c, now_nanos=None):
+    cs = self.CS.out
+    now = self._now if now_nanos is None else now_nanos
+    previous = self._last_request
+    result = super().apply(c, now)
+    if (cs.wrxShiftPause or cs.wrxStandbyShift) and self._clear and self.mads_active and self.lateral_allowed and not c.cruiseControl.cancel:
+      if cs.wrxShiftPause:
+        # Record only the withdrawal time, never retain a target angle.
+        inactive = any(a == 0x124 and b == CanBus.main and not d[1] & 0x10 for a, d, b in result[1])
+        self._withdrawn |= inactive
+        self._last_request = now if inactive else previous
+      elif self.phase == Shift.SECOND and self._withdrawn:
+        if self._last_request:
+          self._withdrawn = False
+        else:
+          self._last_request = previous  # No renewal until a new active request.
+    else:
+      self.phase = Shift.IDLE
+    return result
