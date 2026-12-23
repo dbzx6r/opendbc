@@ -38,12 +38,13 @@ class _WrxMadsController(CarController):
   def _steer_due(self, lat_active):
     if self.frame % self.p.STEER_STEP != self._steer_phase:
       return False
-    if self.recovering:
+    # Inactive ticks during braking must not consume the timing adjustment.
+    if self.recovering and lat_active:
       self.recovering = False
       # Only shift the first independent restart after an inactive echo.
       # Waiting one tick moves the 50 Hz sender onto the camera's tick
       # without advancing a request, delaying withdrawal or queuing a target.
-      if lat_active and self.standby and self.camera_frame == self.frame - 1:
+      if self.standby and self.camera_frame == self.frame - 1:
         self._steer_phase = (self.frame + 1) % self.p.STEER_STEP
         return False
     return True
@@ -75,6 +76,11 @@ class WrxMadsInterface(CarInterface):
     self._angle_rejected = False
     self._last_withdrawal = 0
     self._last_source = 0
+
+  def _brake_allows_standby(self, cs):
+    # Remain Active can continue a request through braking. After a
+    # withdrawal, both controlsd and the sender must wait for release.
+    return not cs.brakePressed or (self.brake_mode == 0 and self._holding and not self._angle_rejected)
 
   def update(self, can_packets):
     cs = super().update(can_packets)
@@ -137,6 +143,7 @@ class WrxMadsInterface(CarInterface):
       self._last_withdrawal = now
     self._clear = not revoked and main_clear and not cancel
     if cs.cruiseState.enabled:
+      self.CC.recovering = False
       self._clear &= self.switch.acc_active_since(self._last_withdrawal)
       # Stock ACC owns both manual shift timers and the double-clutch gap.
       if cs.blockPcmEnable or not self._clear:
@@ -157,6 +164,11 @@ class WrxMadsInterface(CarInterface):
     cs.blockPcmEnable |= (not self._clear or not cs.cruiseState.available or not dash["Cruise_On"] or not dash["Display_Own_Car"] or
                           cs.cruiseState.nonAdaptive or cs.gearShifter != Gear.drive or min(cs.vEgoRaw, cs.vEgo) < minimum or
                           cs.seatbeltUnlatched or cs.doorOpen or cs.espDisabled or cs.espActive or cs.parkingBrake)
+    # Keep the timing adjustment through a brake-only wait, never across
+    # a shift, override, main-off or fault. It carries no steering target.
+    if cs.blockPcmEnable or cs.steeringPressed:
+      self.CC.recovering = False
+    cs.blockPcmEnable |= not self._brake_allows_standby(cs)
     if cs.blockPcmEnable:
       self._holding = False
     return cs
@@ -172,8 +184,7 @@ class WrxMadsInterface(CarInterface):
     if new_source:
       self._last_source = c.wrxMadsMonoTime
     self.CC.standby = (independent and new_source and now - c.wrxMadsMonoTime < 100_000_000 and
-                       not cs.cruiseState.enabled and not c.enabled and
-                       (not cs.brakePressed or (self.brake_mode == 0 and self._holding)))
+                       not cs.cruiseState.enabled and not c.enabled and self._brake_allows_standby(cs))
     result = super().apply(c, now)
     # A brake-driven ACC drop can retain an independent session only after
     # a real request. An intervening non-steering tick cannot start one.
