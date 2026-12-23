@@ -263,3 +263,12 @@ void init_tests(void){
 
   ignition_can_reset();
 }
+
+int wrx_test_cruise_frame(WrxCruiseMonitor *state, const CANPacket_t *msg, uint32_t now_us) {
+  return (int)subaru_wrx_cruise_frame(state, msg, now_us);
+}
+
+// Check setup preconditions before wrx_mads_init selects the mode and filters parameters.
+bool wrx_test_configure(int mode) {
+  return wrx_mads_configure(mode);
+}

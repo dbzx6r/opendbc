@@ -1,0 +1,141 @@
+"""Challenge independent WRX steering permission at the TX hook."""
+from opendbc.safety import ALTERNATIVE_EXPERIENCE as ALT
+from opendbc.safety.tests.libsafety import libsafety_py
+from opendbc.safety.tests.test_subaru import WrxMadsFixture
+
+
+class TestWrxTransmit(WrxMadsFixture):
+  def active(self, brake_mode=0):
+    self.start(mode=ALT.ENABLE_MADS | brake_mode)
+    for _ in range(3):
+      self.cycle(main=False, moving=True)
+    self.cycle(pulse=True, moving=True)
+    self.cycle(moving=True)
+    self.assertTrue(self.request())
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def stopped(self, clutch=True, neutral=False):
+    # Wheel speeds precede the gear report in a cycle. Confirm zero speed
+    # with the new gear before testing a restart.
+    for _ in range(2):
+      self.cycle(clutch=clutch, neutral=neutral)
+      self.assertFalse(self.request())
+      self.assertTrue(self.request(False))
+
+  def test_restart_boundary_after_accepted_moving_request(self):
+    for clutch, neutral in ((False, False), (True, False), (False, True)):
+      with self.subTest(clutch=clutch, neutral=neutral):
+        self.active()
+        self.cycle(moving=True)
+        self.stopped(clutch, neutral)
+        # Adjacent raw wheel codes on either side of 5 mph. The regular
+        # build always requires the original entry speed.
+        self.cycle(moving=True, speed_kph=141 * 0.057)
+        self.assertFalse(self.request())
+        self.cycle(moving=True, speed_kph=142 * 0.057)
+        self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY and (clutch or neutral))
+        self.cycle(moving=True, speed_kph=33)
+        self.assertTrue(self.request())
+        self.cycle(moving=True, speed_kph=25)
+        self.assertFalse(self.request())  # Back below the ordinary hold speed.
+
+  def test_restart_cannot_borrow_a_previous_grant(self):
+    for loss in ("withdrawal", "heartbeat_gap", "missing_heartbeat", "acc", "cancel"):
+      with self.subTest(loss=loss):
+        self.active()
+        if loss == "withdrawal":
+          self.assertTrue(self.request(False))
+        elif loss in ("heartbeat_gap", "missing_heartbeat"):
+          self.safety.safety_heartbeat_mads(False)
+          if loss == "missing_heartbeat":
+            self.rx("Steering_2", 0)
+          self.safety.safety_heartbeat_mads(True)
+        elif loss == "acc":
+          # Simulate controls permission preceding the next ES_Status.
+          self.safety.set_controls_allowed(True)
+          self.rx("Steering_2", 0)
+          self.safety.set_controls_allowed(False)
+        else:
+          self.cycle(moving=True, pulse=True)
+        self.cycle(moving=True)
+        self.stopped()
+        self.cycle(moving=True, speed_kph=12)
+        self.assertTrue(self.safety.safety_controls_allowed_mads())
+        self.assertFalse(self.request())
+
+  def test_tick_revokes_stale_grant(self):
+    self.active()
+    self.safety.safety_tick()
+    self.assertTrue(self.safety.safety_controls_allowed_mads())
+    self.safety.set_timer(self.time_us + 1_000_001)
+    self.safety.safety_tick()
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+    for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+      self.assertTrue(state.safety_rx_checks_invalid)
+      self.assertFalse(state.wrx_main_qualified)
+    self.assertFalse(self.request())
+
+  def test_withdrawn_heartbeat_blocks_first_request(self):
+    self.active()
+    self.safety.safety_heartbeat_mads(False)
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+    self.assertFalse(self.request())
+    for count in range(1, 4):
+      self.safety.safety_heartbeat_check()
+      self.assertEqual(self.safety.get_controls_allowed_lateral(), count < 3)
+    self.safety.safety_heartbeat_mads(True)
+    self.assertFalse(self.request())
+
+  def test_secondary_heartbeat_vetoes_same_command(self):
+    self.active()
+    self.addCleanup(setattr, self.safety, "safety_redundancy_fault", False)
+    self.safety.wrx_test_drop_secondary_heartbeat()
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+    self.assertFalse(self.request())
+    self.assertTrue(self.safety.safety_redundancy_fault)
+    self.safety.safety_heartbeat_mads(True)
+    self.assertFalse(self.request())
+    self.assertTrue(self.safety.safety_redundancy_fault)
+    for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+      self.assertFalse(state.wrx_main_qualified)
+      self.assertFalse(state.controls_allowed_lateral)
+      self.assertFalse(state.wrx_request_prev)
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+
+  def test_secondary_profile_alone_requires_agreement(self):
+    # Inject a disagreement while the primary can steer with cruise.
+    # The secondary still requires the missing independent heartbeat.
+    self.active()
+    self.addCleanup(setattr, self.safety, "safety_redundancy_fault", False)
+    self.safety.set_controls_allowed(True)
+    self.safety.safety_a.state.m_mads_state.system_enabled = False
+    self.safety.safety_heartbeat_mads(False)
+    self.assertFalse(self.request())
+    self.assertTrue(self.safety.safety_redundancy_fault)
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+
+  def test_brake_cannot_start_a_request(self):
+    for mode in (0, ALT.MADS_PAUSE_LATERAL_ON_BRAKE, ALT.MADS_DISENGAGE_LATERAL_ON_BRAKE):
+      with self.subTest(mode=mode):
+        self.active(mode)
+        self.rx("Brake_Status", 1, Brake=1)
+        self.assertEqual(self.request(), mode == 0)
+        self.assertTrue(self.request(False))
+        self.assertFalse(self.request())
+        self.rx("Brake_Status", 1, Brake=0)
+        self.assertEqual(self.request(), mode != ALT.MADS_DISENGAGE_LATERAL_ON_BRAKE)
+
+  def test_current_inputs_can_veto_a_granted_session(self):
+    for name, bus, fields in (
+      ("Steering_Torque", 0, {"Steer_Torque_Sensor": 81}),
+      ("ES_DashStatus", 2, {"Cruise_On": 1, "Display_Own_Car": 0}),
+      ("Throttle", 0, {"Engine_RPM": 1000, "Neutral": 1}),
+      ("Cruise_Status", 1, {"WRX_Gear_Indicator": 0}),
+      ("Cruise_Status", 1, {"WRX_Gear_Indicator": 2, "Clutch_Depressed": 1}),
+    ):
+      with self.subTest(message=name, fields=fields):
+        self.active()
+        self.rx(name, bus, **fields)
+        self.assertTrue(self.safety.safety_controls_allowed_mads())
+        self.assertFalse(self.request())
+        self.assertTrue(self.request(False))

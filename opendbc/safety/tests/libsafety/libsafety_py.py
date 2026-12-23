@@ -11,6 +11,8 @@ from cffi import FFI
 from opendbc.safety import LEN_TO_DLC
 
 libsafety_dir = os.path.dirname(os.path.abspath(__file__))
+# Run test.sh in a separate invocation for the non-bootable replay profile.
+WRX_RESTART_REPLAY = os.environ.get("SAFETY_WRX_RESTART_REPLAY") == "1"
 
 
 @cache
@@ -94,7 +96,7 @@ def load(path):
 
 def __getattr__(name):
   if name == "libsafety":
-    load(_build_libsafety())
+    load(_build_libsafety(wrx_restart_replay=WRX_RESTART_REPLAY))
     return libsafety
   raise AttributeError(name)
 

@@ -291,13 +291,15 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
 }
 
 static bool wrx_lateral_allowed(void) {
+  // wrx_inputs_fresh also checks the latched redundancy fault. Revoke
+  // the whole session on a fault, including when discovered at TX.
   if (!wrx_inputs_fresh()) {
     wrx_revoke();
     return false;
   }
   // Driver torque suppresses each request without cancelling the cruise session.
   // EPS errors on the same frame still revoke authorization in wrx_mads_rx.
-  if (safety_redundancy_fault || wrx_driver_override() || safety.wrx_override_pending || (safety.wrx_inhibits != 0U) ||
+  if (wrx_driver_override() || safety.wrx_override_pending || (safety.wrx_inhibits != 0U) ||
       (safety.wrx_lkas_hold != WRX_LKAS_CLEAR) || safety.wrx_direction_ambiguous || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
     return false;
   }

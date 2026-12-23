@@ -327,7 +327,7 @@ class TestSubaruGen2AngleStockLongitudinalSafety(TestSubaruAngleSafetyBase):
         self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", bus, values)))
 
 
-class TestWrxMadsStop(unittest.TestCase):
+class WrxMadsFixture(unittest.TestCase):
   def start(self, bsd=True, mode=ALT.ENABLE_MADS):
     self.safety = libsafety_py.libsafety
     self.assertEqual(self.safety.set_safety_hooks(CarParams.SafetyModel.subaru, 0x109 if bsd else 0x209), 0)
@@ -367,6 +367,28 @@ class TestWrxMadsStop(unittest.TestCase):
   def request(self, active=True, angle=0):
     return self.safety.safety_tx_hook(self.pack_tx("ES_LKAS_ANGLE", 0, {"LKAS_Request": active, "LKAS_Output": angle, "SET_3": 3}))
 
+  def slow_session(self, bsd=True):
+    self.start(bsd=bsd)
+    for main, pulse in ((False, False), (False, False), (False, False), (True, True), (True, False)):
+      self.cycle(main, pulse, moving=True, speed_kph=14)
+    self.assertTrue(self.safety.safety_controls_allowed_mads())
+    self.assertTrue(self.request(False))
+
+  def stop(self, **kwargs):
+    self.start(**kwargs)
+    for _ in range(3):
+      self.cycle(main=False, moving=True)
+    self.cycle(pulse=True, moving=True)
+    self.cycle(moving=True)
+    self.assertTrue(self.request())
+    self.cycle()
+    self.cycle(direction=(1, 1, 3, 1))
+    self.assertTrue(self.safety.safety_controls_allowed_mads())
+    self.assertFalse(self.safety.safety_a.state.wrx_request_prev)
+    self.assertFalse(self.request())
+
+
+class TestWrxMadsStop(WrxMadsFixture):
   def test_first_request_after_stop_obeys_sender_limits(self):
     # The speed history still includes standstill, where the vehicle model
     # alone would allow a much larger step. Exercise each bound separately.
@@ -397,13 +419,6 @@ class TestWrxMadsStop(unittest.TestCase):
     self.rx("WRX_Cruise_Status", 1, Cruise_On=1)
     self.assertTrue(self.safety.get_controls_allowed())
     self.assertTrue(self.request(True, 0.1))
-
-  def slow_session(self, bsd=True):
-    self.start(bsd=bsd)
-    for main, pulse in ((False, False), (False, False), (False, False), (True, True), (True, False)):
-      self.cycle(main, pulse, moving=True, speed_kph=14)
-    self.assertTrue(self.safety.safety_controls_allowed_mads())
-    self.assertTrue(self.request(False))
 
   def test_lkas_ready_needs_off_then_inactive_camera(self):
     for bsd in (False, True):
@@ -547,19 +562,6 @@ class TestWrxMadsStop(unittest.TestCase):
     self.cycle(moving=True)
     self.assertTrue(self.safety.safety_controls_allowed_mads())
     self.assertTrue(self.request())
-
-  def stop(self, **kwargs):
-    self.start(**kwargs)
-    for _ in range(3):
-      self.cycle(main=False, moving=True)
-    self.cycle(pulse=True, moving=True)
-    self.cycle(moving=True)
-    self.assertTrue(self.request())
-    self.cycle()
-    self.cycle(direction=(1, 1, 3, 1))
-    self.assertTrue(self.safety.safety_controls_allowed_mads())
-    self.assertFalse(self.safety.safety_a.state.wrx_request_prev)
-    self.assertFalse(self.request())
 
   def test_stopped_repeat_retains_session_but_cannot_release_steering(self):
     for repeat in (False, True):
