@@ -277,10 +277,12 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     safety.wrx_restart = WRX_RESTART_WAIT;
   } else if (msg->addr == MSG_SUBARU_Wheel_Speeds) {
     if (safety.vehicle_moving) {
-      if (((safety.wrx_restart == WRX_RESTART_WAIT) && safety.wrx_request_prev) ||
+      if (((safety.wrx_restart == WRX_RESTART_REQUESTED) && safety.wrx_request_prev) ||
           (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= (20.0f * 0.44704f) && (safety.wrx_restart == WRX_RESTART_STOPPED))) {
         safety.wrx_restart = WRX_RESTART_MOVING;
       }
+    } else if (safety.wrx_restart == WRX_RESTART_REQUESTED) {
+      safety.wrx_restart = WRX_RESTART_WAIT;
     } else if ((safety.wrx_restart == WRX_RESTART_MOVING) && !safety.wrx_gear && (safety.wrx_neutral || safety.wrx_clutch)) {
       safety.wrx_restart = WRX_RESTART_STOPPED;
     }

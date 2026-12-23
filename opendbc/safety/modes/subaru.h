@@ -174,6 +174,13 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
         safety.wrx_override_pending = false;
       }
       safety.wrx_request_prev = lkas_request && !violation;
+#ifdef WRX_RESTART_REPLAY
+      // Only a new independent TX can start a restart history. A prior
+      // request can outlive its grant between two heartbeat messages.
+      if ((safety.wrx_restart == WRX_RESTART_WAIT) && safety.wrx_request_prev && !safety.wrx_cruise.acc) {
+        safety.wrx_restart = WRX_RESTART_REQUESTED;
+      }
+#endif
     }
   }
 
