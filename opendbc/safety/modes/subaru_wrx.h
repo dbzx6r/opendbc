@@ -277,14 +277,17 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     safety.wrx_restart = WRX_RESTART_WAIT;
   } else if (msg->addr == MSG_SUBARU_Wheel_Speeds) {
     if (safety.vehicle_moving) {
-      if (((safety.wrx_restart == WRX_RESTART_REQUESTED) && safety.wrx_request_prev) ||
-          (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= (20.0f * 0.44704f) && (safety.wrx_restart == WRX_RESTART_STOPPED))) {
+      if ((safety.wrx_restart == WRX_RESTART_REQUESTED) && safety.wrx_request_prev) {
         safety.wrx_restart = WRX_RESTART_MOVING;
+      } else if ((safety.wrx_restart == WRX_RESTART_STOPPED) || (safety.wrx_restart == WRX_RESTART_LAUNCH)) {
+        safety.wrx_restart = (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= (20.0f * 0.44704f)) ? WRX_RESTART_MOVING : WRX_RESTART_LAUNCH;
       }
     } else if (safety.wrx_restart == WRX_RESTART_REQUESTED) {
       safety.wrx_restart = WRX_RESTART_WAIT;
-    } else if ((safety.wrx_restart == WRX_RESTART_MOVING) && !safety.wrx_gear && (safety.wrx_neutral || safety.wrx_clutch)) {
-      safety.wrx_restart = WRX_RESTART_STOPPED;
+    } else if ((safety.wrx_restart == WRX_RESTART_MOVING) || (safety.wrx_restart == WRX_RESTART_LAUNCH)) {
+      // Even a short roll ends the previous stop. Qualify this one at zero speed.
+      const bool disconnected = !safety.wrx_gear && (safety.wrx_neutral || safety.wrx_clutch);
+      safety.wrx_restart = disconnected ? WRX_RESTART_STOPPED : WRX_RESTART_MOVING;
     }
   }
 #endif
@@ -311,7 +314,7 @@ static bool wrx_lateral_allowed(void) {
   float min_speed = (safety.wrx_request_prev ? 16.0f : 20.0f) * 0.44704f;
 #ifdef WRX_RESTART_REPLAY
   wrx_replay_only();
-  if (safety.wrx_restart == WRX_RESTART_STOPPED) {
+  if (safety.wrx_restart == WRX_RESTART_LAUNCH) {
     min_speed = 5.0f * 0.44704f;
   }
 #endif

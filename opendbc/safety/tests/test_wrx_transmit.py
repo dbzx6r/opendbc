@@ -39,6 +39,20 @@ class TestWrxTransmit(WrxMadsFixture):
         self.cycle(moving=True, speed_kph=25)
         self.assertFalse(self.request())  # Back below the ordinary hold speed.
 
+  def test_second_stop_requires_its_own_confirmation(self):
+    for speed in (1, 12):
+      for clutch in (False, True):
+        with self.subTest(speed=speed, clutch=clutch):
+          self.active()
+          self.cycle(moving=True)
+          self.stopped()
+          self.cycle(moving=True, speed_kph=speed)
+          self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY and speed == 12)
+          self.stopped(clutch=clutch)
+          self.cycle(moving=True, speed_kph=12)
+          self.assertTrue(self.safety.safety_controls_allowed_mads())
+          self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY and clutch)
+
   def test_restart_cannot_borrow_a_previous_grant(self):
     for loss in ("withdrawal", "heartbeat_gap", "missing_heartbeat", "acc", "cancel"):
       with self.subTest(loss=loss):
