@@ -458,15 +458,24 @@ void safety_heartbeat(bool engaged) {
   safety_b.state.heartbeat_engaged = engaged;
 }
 
+static void wrx_withdraw_heartbeat(SafetyState *state) {
+#ifdef WRX_SHIFT_ENABLED
+  state->wrx_shift = WRX_SHIFT_IDLE;
+#endif
+  state->wrx_restart = WRX_RESTART_WAIT;
+  // A second heartbeat can precede both the next wheel report and inactive
+  // TX. Require fresh angle and brake checks even above entry speed.
+  if (state->wrx_request_prev && !state->wrx_cruise.acc) {
+    state->wrx_interrupted = true;
+    state->wrx_request_prev = false;
+  }
+}
+
 // Host engagement is an input to the existing mismatch check, never a grant.
 void safety_heartbeat_mads(bool engaged) {
   if (!engaged) {
-#ifdef WRX_SHIFT_ENABLED
-    safety_a.state.wrx_shift = WRX_SHIFT_IDLE;
-    safety_b.state.wrx_shift = WRX_SHIFT_IDLE;
-#endif
-    safety_a.state.wrx_restart = WRX_RESTART_WAIT;
-    safety_b.state.wrx_restart = WRX_RESTART_WAIT;
+    wrx_withdraw_heartbeat(&safety_a.state);
+    wrx_withdraw_heartbeat(&safety_b.state);
   }
   safety_a.state.heartbeat_engaged_mads = engaged;
   safety_b.state.heartbeat_engaged_mads = engaged;

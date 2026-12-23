@@ -72,6 +72,9 @@ class _WrxMadsController(CarController):
 
 class WrxMadsInterface(CarInterface):
   CarController = _WrxMadsController
+  ENTRY_SPEED = 20 * CV.MPH_TO_MS
+  HOLD_SPEED = 16 * CV.MPH_TO_MS
+  RESTART_SPEED = 5 * CV.MPH_TO_MS
 
   def __init__(self, CP):
     super().__init__(CP)
@@ -122,10 +125,10 @@ class WrxMadsInterface(CarInterface):
             if self.restart == Restart.REQUESTED and self._holding:
               self.restart = Restart.WAIT if self._override_pending else Restart.MOVING
             elif self.restart == Restart.STOPPED or rolling:
-              if speed >= 20 * CV.MPH_TO_MS:
+              if speed >= self.ENTRY_SPEED:
                 self.restart = Restart.MOVING
               else:
-                self.restart = Restart.LAUNCH if speed >= 5 * CV.MPH_TO_MS else Restart.CREEP
+                self.restart = Restart.LAUNCH if speed >= self.RESTART_SPEED else Restart.CREEP
           elif self.restart == Restart.REQUESTED:
             self.restart = Restart.WAIT
           elif self.restart == Restart.MOVING or rolling:
@@ -138,7 +141,7 @@ class WrxMadsInterface(CarInterface):
     return not cs.brakePressed or (self.brake_mode == 0 and self._holding and not self._angle_rejected)
 
   def _standby_minimum(self, cs):
-    return (16 if self._holding else 20) * CV.MPH_TO_MS
+    return self.HOLD_SPEED if self._holding else self.ENTRY_SPEED
 
   def _standby_shift(self, prev, cs, can_packets, shift_start):
     # Earlier WRX firmware always requires a confirmed gear.
@@ -290,11 +293,13 @@ class WrxMadsInterface(CarInterface):
 class WrxRestartInterface(WrxMadsInterface):
   def _standby_minimum(self, cs):
     if self.restart == Restart.LAUNCH:
-      return 5 * CV.MPH_TO_MS
+      return self.RESTART_SPEED
     return super()._standby_minimum(cs)
 
 
 class WrxShiftInterface(WrxMadsInterface):
+  SHIFT_SPEED = 16 * CV.MPH_TO_MS
+
   def __init__(self, CP):
     super().__init__(CP)
     self._last_request = 0
@@ -324,7 +329,8 @@ class WrxShiftInterface(WrxMadsInterface):
             all(0 <= g <= 6 for g in _samples(alt, "Cruise_Status", "WRX_Gear_Indicator"))):
       return False
     wheels = (_samples(alt, "Wheel_Speeds", wheel) for wheel in ("FL", "FR", "RL", "RR"))
-    if any(sum(values) * CV.KPH_TO_MS / 4 < self._standby_minimum(cs) for values in zip(*wheels, strict=True)):
+    if (min(cs.vEgoRaw, cs.vEgo) < self.SHIFT_SPEED or
+        any(sum(values) * CV.KPH_TO_MS / 4 < self.SHIFT_SPEED for values in zip(*wheels, strict=True))):
       return False
 
     if prev.wrxStandbyShift:
@@ -351,4 +357,13 @@ class WrxShiftInterface(WrxMadsInterface):
 
 
 class WrxContinuityInterface(WrxShiftInterface, WrxRestartInterface):
-  """Matched WRX development app. Both policies use the same sender and stop history."""
+  """The matched development app has a lower floor in confirmed forward drive only."""
+  ENTRY_SPEED = 10 * CV.MPH_TO_MS
+  HOLD_SPEED = 3 * CV.MPH_TO_MS
+  RESTART_SPEED = HOLD_SPEED
+
+  def _standby_minimum(self, cs):
+    # A previous ACC request or lost grant cannot supply independent hold history.
+    if self.restart == Restart.WAIT:
+      return self.ENTRY_SPEED
+    return super()._standby_minimum(cs)

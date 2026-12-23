@@ -435,8 +435,10 @@ class TestWrxMadsStop(WrxMadsFixture):
         self.rx("ES_LKAS_ANGLE", 2)
         self.assertTrue(self.safety.safety_controls_allowed_mads())
         self.assertFalse(self.request())
-        self.cycle(moving=True, speed_kph=29)
+        self.cycle(moving=True, speed_kph=15)
         self.assertFalse(self.request())
+        self.cycle(moving=True, speed_kph=29)
+        self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
         self.cycle(moving=True, speed_kph=33)
         self.assertTrue(self.request())
 
@@ -611,7 +613,7 @@ class TestWrxMadsStop(WrxMadsFixture):
     for bsd in (True, False):
       with self.subTest(bsd=bsd):
         self.stop(bsd=bsd)
-        for _ in range(5):
+        for stop in range(5):
           # At rest the direction bits can remain mixed through multiple
           # clutch releases. Neutral is a separate switch on the throttle frame.
           for clutch in (True, False, True, False, True):
@@ -622,8 +624,14 @@ class TestWrxMadsStop(WrxMadsFixture):
           self.cycle(direction=(1, 1, 3, 1))
           self.cycle()
           self.assertFalse(self.request())
-          self.cycle(moving=True, speed_kph=29)
+          # In the continuity profile the previous 29 km/h request was
+          # accepted and followed by movement. Later stops can qualify.
+          self.cycle(moving=True, speed_kph=4)
           self.assertFalse(self.request())
+          self.cycle(moving=True, speed_kph=15)
+          self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY and stop > 0)
+          self.cycle(moving=True, speed_kph=29)
+          self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
           self.cycle(moving=True)
           self.assertTrue(self.request())
           self.cycle()
@@ -656,7 +664,7 @@ class TestWrxMadsStop(WrxMadsFixture):
     for speed in (8, 15, 29, 32):
       self.cycle(moving=True, speed_kph=speed)
       self.assertTrue(self.safety.safety_controls_allowed_mads())
-      self.assertFalse(self.request())
+      self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY and speed in (29, 32))
       self.assertTrue(self.request(False))
     self.cycle(moving=True, speed_kph=33)
     self.assertTrue(self.request())

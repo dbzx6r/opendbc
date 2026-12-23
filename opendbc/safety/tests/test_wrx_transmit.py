@@ -5,6 +5,9 @@ from opendbc.safety.tests.test_subaru import WrxMadsFixture
 
 
 class TestWrxTransmit(WrxMadsFixture):
+  # Equal wheel codes bracketing the selected restart speed (3 or 5 mph).
+  restart_code = 85 if libsafety_py.WRX_CONTINUITY else 142
+
   def active(self, brake_mode=0):
     self.start(mode=ALT.ENABLE_MADS | brake_mode)
     for _ in range(3):
@@ -28,24 +31,103 @@ class TestWrxTransmit(WrxMadsFixture):
         self.active()
         self.cycle(moving=True)
         self.stopped(clutch, neutral)
-        # Adjacent raw wheel codes on either side of 5 mph. The regular
-        # build always requires the original entry speed.
-        self.cycle(moving=True, speed_kph=141 * 0.057)
+        self.cycle(moving=True, speed_kph=(self.restart_code - 1) * 0.057)
         self.assertFalse(self.request())
-        self.cycle(moving=True, speed_kph=142 * 0.057)
+        self.cycle(moving=True, speed_kph=self.restart_code * 0.057)
         self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY and (clutch or neutral))
         self.cycle(moving=True, speed_kph=33)
         self.assertTrue(self.request())
         self.cycle(moving=True, speed_kph=25)
-        self.assertFalse(self.request())  # Back below the ordinary hold speed.
+        self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)  # Below the legacy hold speed.
 
   def launch(self):
     self.active()
     self.cycle(moving=True)
     self.stopped()
-    self.cycle(moving=True, speed_kph=142 * 0.057)  # First raw wheel code above 5 mph.
+    self.cycle(moving=True, speed_kph=self.restart_code * 0.057)
     self.assertTrue(self.safety.safety_controls_allowed_mads())
     self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_entry_hold_and_rolling_withdrawal(self):
+    for bsd in (True, False):
+      with self.subTest(bsd=bsd):
+        self.slow_session(bsd)
+        # Adjacent raw codes straddle 10 mph, then 3 mph.
+        for code, allowed in ((282, False), (283, True), (282, True), (142, True), (85, True),
+                              (84, False), (85, False), (282, False), (283, True)):
+          self.cycle(moving=True, speed_kph=code * 0.057)
+          expected = allowed and libsafety_py.WRX_CONTINUITY
+          self.assertEqual(self.request(), expected, code)
+          for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+            self.assertEqual(state.wrx_request_prev, expected)
+          if not expected:
+            self.assertTrue(self.request(False))
+
+  def test_hold_requires_uninterrupted_independent_authorization(self):
+    for reason in ("heartbeat", "acc", "brake", "rejection", "inactive", "speed", "override"):
+      with self.subTest(reason=reason):
+        self.active()
+        self.cycle(moving=True)
+        if reason == "heartbeat":
+          self.safety.safety_heartbeat_mads(False)
+          self.safety.safety_heartbeat_mads(True)
+        elif reason == "acc":
+          self.rx("ES_Status", 1, Cruise_Activated=1)
+          self.rx("ES_Distance", 1)
+          self.rx("WRX_Cruise_Status", 1, Cruise_On=1)
+          self.assertTrue(self.safety.get_controls_allowed())
+          self.assertTrue(self.request())
+        elif reason == "rejection":
+          self.assertFalse(self.request(True, 6))
+        elif reason == "speed":
+          self.cycle(moving=True, speed_kph=84 * 0.057)
+        elif reason == "override":
+          self.rx("Steering_Torque", 0, Steer_Torque_Sensor=81)
+          self.rx("Steering_Torque", 0)
+        else:
+          self.assertTrue(self.request(False))
+        self.cycle(moving=True, speed_kph=10, brake=reason == "brake")
+        self.assertFalse(self.safety.get_controls_allowed())
+        self.assertFalse(self.request())
+        self.assertTrue(self.request(False))
+        self.assertFalse(self.request())
+
+  def test_heartbeat_gap_requires_fresh_handback(self):
+    for event in ("brake", "measured", "valid"):
+      with self.subTest(event=event):
+        self.active()
+        self.cycle(moving=True)
+        self.safety.safety_heartbeat_mads(False)
+        self.safety.safety_heartbeat_mads(True)
+        # No inactive TX before speed recovers or the wheel moves.
+        if event == "brake":
+          self.rx("Brake_Status", 1, Brake=1)
+        elif event == "measured":
+          self.rx("Steering_2", 0, Steering_Angle=30)
+        self.assertEqual(self.request(), event == "valid")
+
+  def test_mads_heartbeat_does_not_withdraw_acc(self):
+    self.active()
+    self.rx("ES_Status", 1, Cruise_Activated=1)
+    self.rx("ES_Distance", 1)
+    self.rx("WRX_Cruise_Status", 1, Cruise_On=1)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertTrue(self.request())
+    self.safety.safety_heartbeat_mads(False)
+    for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+      self.assertTrue(state.wrx_request_prev)
+    self.assertTrue(self.request())
+
+  def test_launch_exit_and_braked_hold(self):
+    self.launch()
+    self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY)
+    self.cycle(moving=True, speed_kph=283 * 0.057)
+    self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY)
+    self.cycle(moving=True, speed_kph=85 * 0.057, brake=True)
+    self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
+    self.assertTrue(self.request(False))
+    self.cycle(moving=True, speed_kph=85 * 0.057)
+    self.assertFalse(self.request())
 
   def test_no_inactive_command_before_restart(self):
     # A stationary sample breaks physical continuity even if no inactive
@@ -78,13 +160,35 @@ class TestWrxTransmit(WrxMadsFixture):
     self.assertTrue(self.request(False))
     self.assertTrue(self.request())
 
+  def test_interrupted_hold_still_observes_ready_and_override(self):
+    for event in ("ready", "override"):
+      with self.subTest(event=event):
+        self.active()
+        self.cycle(moving=True)
+        self.cycle(moving=True, speed_kph=84 * 0.057)
+        for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+          self.assertFalse(state.wrx_request_prev)
+          self.assertTrue(state.wrx_interrupted)
+        if event == "ready":
+          self.rx("ES_LKAS_State", 2, LKAS_Dash_State=1)
+          self.assertFalse(self.safety.safety_controls_allowed_mads())
+        else:
+          self.rx("Steering_Torque", 0, Steer_Torque_Sensor=81)
+          self.rx("Steering_Torque", 0)
+          for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+            self.assertTrue(state.wrx_override_pending)
+        self.cycle(moving=True)
+        self.assertFalse(self.request())
+        self.assertTrue(self.request(False))
+        self.assertEqual(self.request(), event == "override")
+
   def test_no_inactive_command_during_creep(self):
     self.launch()
     self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY)
-    self.cycle(moving=True, speed_kph=141 * 0.057)
+    self.cycle(moving=True, speed_kph=(self.restart_code - 1) * 0.057)
     for state in (self.safety.safety_a.state, self.safety.safety_b.state):
       self.assertFalse(state.wrx_request_prev)
-    self.cycle(moving=True, speed_kph=142 * 0.057)
+    self.cycle(moving=True, speed_kph=self.restart_code * 0.057)
     self.rx("Steering_2", 0, Steering_Angle=30)
     self.assertFalse(self.request(True, 0))
     self.assertTrue(self.request(False, 30))

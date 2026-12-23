@@ -313,11 +313,13 @@ typedef enum __attribute__((packed)) {
   WRX_RESTART_CREEP,
 } WrxRestart;
 
+#if defined(WRX_SHIFT_ENABLED) || defined(WRX_SHIFT_TEST_LAYOUT)
 typedef enum __attribute__((packed)) {
   WRX_SHIFT_IDLE,
   WRX_SHIFT_ARMED,
   WRX_SHIFT_HELD,
 } WrxShift;
+#endif
 
 // for safety modes with curvature steering control
 typedef struct {

@@ -54,6 +54,8 @@
   {.msg = {{MSG_SUBARU_Brake_Status,    (alt_bus),       8, 50U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{(cruise_msg),               (alt_bus),       8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
+#include "opendbc/safety/modes/subaru_wrx.h"
+
 static uint32_t subaru_get_checksum(const CANPacket_t *msg) {
   return (uint8_t)msg->data[0];
 }
@@ -70,8 +72,6 @@ static uint32_t subaru_compute_checksum(const CANPacket_t *msg) {
   }
   return checksum;
 }
-
-#include "opendbc/safety/modes/subaru_wrx.h"
 
 static void subaru_rx_hook(const CANPacket_t *msg) {
   const unsigned int alt_main_bus = safety_setup.subaru_gen2 ? SUBARU_ALT_BUS : SUBARU_MAIN_BUS;
@@ -105,7 +105,8 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
 
     safety.vehicle_moving = (fr | rr | rl | fl) != 0U;
     if (safety_setup.subaru_lkas_angle) {
-      UPDATE_VEHICLE_SPEED((float)(fr + rr + rl + fl) / 4.0f * 0.057f * KPH_TO_MS);
+      const uint32_t wheel_sum = fr + rr + rl + fl;
+      UPDATE_VEHICLE_SPEED((float)wheel_sum / 4.0f * 0.057f * KPH_TO_MS);
     }
   }
 

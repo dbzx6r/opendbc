@@ -86,11 +86,14 @@ class TestWrxShift(WrxMadsFixture):
     self.wheels(0)
     self.assertTrue(self.request(False))
     self.gear(1, False)
-    self.wheels(452)
-    self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY)
-    self.wheels(452)
-    self.gear(0, True)
-    self.check_shift(False)
+    for raw in (282, 452):
+      with self.subTest(raw=raw):
+        self.wheels(raw)
+        self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY)
+        self.wheels(raw)
+        self.gear(0, True)
+        self.check_shift(libsafety_py.WRX_CONTINUITY and raw == 452)
+        self.gear(1, False)
 
   def test_hold_speed_boundary_at_entry_and_during_shift(self):
     for entered in (False, True):
@@ -186,8 +189,10 @@ class TestWrxShift(WrxMadsFixture):
       with self.subTest(event=event):
         self.rolling()
         if event == "speed":
-          self.wheels(451)
-          self.wheels(452)
+          # Cross the in-gear hold boundary, independently of clutch carry.
+          threshold = 85 if libsafety_py.WRX_CONTINUITY else 452
+          self.wheels(threshold - 1)
+          self.wheels(threshold)
         else:
           self.gear(0, True)
           if event == "brake":

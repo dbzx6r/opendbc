@@ -15,6 +15,22 @@ extern void wrx_shift_replay_only(void);
 #define WRX_SHIFT_LIMIT_US 3000000U
 #endif
 
+static uint32_t subaru_get_checksum(const CANPacket_t *msg);
+static uint8_t subaru_get_counter(const CANPacket_t *msg);
+static uint32_t subaru_compute_checksum(const CANPacket_t *msg);
+
+// Only the matched development build uses the low-speed in-gear policy.
+// ACC and clutch-down carry have separate requirements.
+#ifdef WRX_MADS_CONTINUITY
+#define WRX_ENTRY_SPEED (10.0f * 0.44704f)
+#define WRX_HOLD_SPEED (3.0f * 0.44704f)
+#define WRX_RESTART_SPEED WRX_HOLD_SPEED
+#else
+#define WRX_ENTRY_SPEED (20.0f * 0.44704f)
+#define WRX_HOLD_SPEED (16.0f * 0.44704f)
+#define WRX_RESTART_SPEED (5.0f * 0.44704f)
+#endif
+
 typedef enum {
   WRX_NO_CHANGE,
   WRX_MAIN_ON,
@@ -171,10 +187,15 @@ static bool wrx_shift_held(void) {
 #endif
 
 static bool wrx_independent_motion(void) {
-  float min_speed = (safety.wrx_request_prev ? 16.0f : 20.0f) * 0.44704f;
+  bool holding = safety.wrx_request_prev;
+#ifdef WRX_MADS_CONTINUITY
+  // A previous request can belong to ACC or predate loss of the MADS heartbeat.
+  holding = holding && (safety.wrx_restart != WRX_RESTART_WAIT);
+#endif
+  float min_speed = holding ? WRX_HOLD_SPEED : WRX_ENTRY_SPEED;
 #ifdef WRX_RESTART_ENABLED
   if (safety.wrx_restart == WRX_RESTART_LAUNCH) {
-    min_speed = 5.0f * 0.44704f;
+    min_speed = WRX_RESTART_SPEED;
   }
 #endif
   const bool in_gear = !safety.wrx_neutral && safety.wrx_gear && !safety.wrx_clutch;
@@ -186,24 +207,8 @@ static bool wrx_independent_motion(void) {
   return drive && (vehicle_speed_ms(safety.vehicle_speed.values[0]) >= min_speed);
 }
 
-static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
-  // The common RX hook does not dispatch malformed lengths.
-  if (!whitelisted) {
-    for (int i = 0; i < safety_setup.current_safety_config.rx_checks_len; i++) {
-      const CanMsgCheck *check = &safety_setup.current_safety_config.rx_checks[i].msg[0];
-      if (msg_matches(msg, check->addr, check->bus)) {
-        wrx_revoke();
-      }
-    }
-    return;
-  }
-  if (!valid || msg->returned || msg->rejected || msg->extended) {
-    wrx_revoke();
-    return;
-  }
-
+static void wrx_update_inhibits(const CANPacket_t *msg, bool waiting) {
   // Each inhibit is cleared only by a good sample of the same signal.
-  const bool waiting = safety.wrx_lkas_hold != WRX_LKAS_CLEAR;
   bool inhibit = false;
   if (msg->addr == MSG_SUBARU_Steering_Torque) {
     // A brief override and release can both arrive between two angle commands.
@@ -264,14 +269,13 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
   }
   for (int i = 0; i < safety_setup.current_safety_config.rx_checks_len; i++) {
     if (msg->addr == safety_setup.current_safety_config.rx_checks[i].msg[0].addr) {
-      const uint32_t mask = 1U << i;
+      const uint32_t mask = 1U << (uint32_t)i;
       safety.wrx_inhibits = (safety.wrx_inhibits & ~mask) | (inhibit ? mask : 0U);
     }
   }
-  if (!wrx_inputs_fresh() || (safety.wrx_inhibits != 0U)) {
-    wrx_revoke();
-    return;
-  }
+}
+
+static void wrx_update_cruise(const CANPacket_t *msg) {
   if ((msg->addr == 0x22CU) || (msg->addr == MSG_SUBARU_ES_Status) || (msg->addr == MSG_SUBARU_ES_Distance)) {
     const WrxCruiseOutcome edge = subaru_wrx_cruise_frame(&safety.wrx_cruise, msg, safety_ts);
     const WrxCruiseMonitor *c = &safety.wrx_cruise;
@@ -284,13 +288,10 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     }
     safety.wrx_cancel = c->main_pulse || c->distance_pulse;
   }
-  // Check every monitored frame, including the first Ready and the
-  // inactive camera frame after Off. A revoked session cannot recover here.
-  if ((waiting || (safety.wrx_lkas_hold != WRX_LKAS_CLEAR)) && !wrx_can_wait_for_lkas()) {
-    wrx_revoke();
-    return;
-  }
-  const bool main = safety.wrx_main_qualified;
+}
+
+static bool wrx_direction_blocked(void) {
+  bool blocked = false;
   if (safety.wrx_direction_ambiguous) {
     // Direction can stay latched at a stop. Releasing the clutch in confirmed
     // neutral can preserve an existing session, never an active request.
@@ -300,25 +301,27 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
     // Keep the session only. The pending flag still blocks every active TX.
     const bool withdrawal_pending = safety.wrx_override_pending && !safety.wrx_stopped_repeat;
     safety.wrx_request_prev = false;
-    if (safety.vehicle_moving || !driveline_disconnected || safety.wrx_gear || !main || !safety.wrx_dashboard ||
+    blocked = safety.vehicle_moving || !driveline_disconnected || safety.wrx_gear || !safety.wrx_main_qualified || !safety.wrx_dashboard ||
         safety.wrx_cancel || safety.wrx_cruise.acc || safety.controls_allowed || !safety.controls_allowed_lateral ||
         !safety.heartbeat_engaged_mads || wrx_driver_override() || withdrawal_pending ||
-        (safety.brake_pressed && (safety.m_mads_state.disengage_lateral_on_brake || safety.m_mads_state.pause_lateral_on_brake))) {
-      wrx_revoke();
-      return;
-    }
+        (safety.brake_pressed && (safety.m_mads_state.disengage_lateral_on_brake || safety.m_mads_state.pause_lateral_on_brake));
   }
-  mads_state_update(safety.vehicle_moving, main, main && safety.controls_allowed, safety.brake_pressed, false);
+  return blocked;
+}
+
+static void wrx_update_motion(const CANPacket_t *msg) {
+  const bool main_on = safety.wrx_main_qualified;
+  mads_state_update(safety.vehicle_moving, main_on, main_on && safety.controls_allowed, safety.brake_pressed, false);
   // A held brake or concurrent inhibit cannot leave a deferred request.
-  if (!main || (safety.brake_pressed && safety.m_mads_state.disengage_lateral_on_brake)) {
-    if (main) {
+  if (!main_on || (safety.brake_pressed && safety.m_mads_state.disengage_lateral_on_brake)) {
+    if (main_on) {
       mads_exit_controls(MADS_DISENGAGE_REASON_BRAKE);
     }
     safety.m_mads_state.controls_requested_lateral = false;
   }
   // Each safety copy observes accepted requests and motion independently.
   // The restart state alone cannot authorize a steering command.
-  if (!main || !safety.controls_allowed_lateral || !safety.heartbeat_engaged_mads ||
+  if (!main_on || !safety.controls_allowed_lateral || !safety.heartbeat_engaged_mads ||
       !safety.wrx_dashboard || safety.wrx_cancel || safety.wrx_cruise.acc || safety.controls_allowed ||
       (safety.wrx_lkas_hold != WRX_LKAS_CLEAR)) {
     safety.wrx_restart = WRX_RESTART_WAIT;
@@ -329,11 +332,13 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
         safety.wrx_restart = safety.wrx_override_pending ? WRX_RESTART_WAIT : WRX_RESTART_MOVING;
       } else if ((safety.wrx_restart == WRX_RESTART_STOPPED) || rolling) {
         const float speed = vehicle_speed_ms(safety.vehicle_speed.values[0]);
-        if (speed >= (20.0f * 0.44704f)) {
+        if (speed >= WRX_ENTRY_SPEED) {
           safety.wrx_restart = WRX_RESTART_MOVING;
         } else {
-          safety.wrx_restart = (speed >= (5.0f * 0.44704f)) ? WRX_RESTART_LAUNCH : WRX_RESTART_CREEP;
+          safety.wrx_restart = (speed >= WRX_RESTART_SPEED) ? WRX_RESTART_LAUNCH : WRX_RESTART_CREEP;
         }
+      } else {
+        // No new request or stop to qualify.
       }
     } else if (safety.wrx_restart == WRX_RESTART_REQUESTED) {
       safety.wrx_restart = WRX_RESTART_WAIT;
@@ -341,7 +346,11 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
       // Even a short roll ends the previous stop. Qualify this one at zero speed.
       const bool disconnected = !safety.wrx_gear && (safety.wrx_neutral || safety.wrx_clutch);
       safety.wrx_restart = disconnected ? WRX_RESTART_STOPPED : WRX_RESTART_MOVING;
+    } else {
+      // Retain the current stopped or waiting state.
     }
+  } else {
+    // Only a wheel report may advance the restart history.
   }
 #ifdef WRX_SHIFT_ENABLED
   if (safety.wrx_shift == WRX_SHIFT_HELD) {
@@ -351,6 +360,8 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
   } else if (safety.wrx_clutch || !safety.wrx_gear || safety.wrx_neutral || safety.brake_pressed ||
              safety.wrx_override_pending || (safety.wrx_restart == WRX_RESTART_WAIT)) {
     safety.wrx_shift = WRX_SHIFT_IDLE;
+  } else {
+    // No change to the armed or idle state.
   }
 #endif
   // A speed or driveline interruption can begin and end between host
@@ -363,30 +374,57 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
   }
 }
 
-static bool wrx_lateral_allowed(void) {
-  // wrx_inputs_fresh also checks the latched redundancy fault. Revoke
-  // the whole session on a fault, including when discovered at TX.
-  if (!wrx_inputs_fresh()) {
+static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
+  // The common RX hook does not dispatch malformed lengths.
+  if (!whitelisted) {
+    for (int i = 0; i < safety_setup.current_safety_config.rx_checks_len; i++) {
+      const CanMsgCheck *check = &safety_setup.current_safety_config.rx_checks[i].msg[0];
+      if (msg_matches(msg, check->addr, check->bus)) {
+        wrx_revoke();
+      }
+    }
+  } else if (!valid || msg->returned || msg->rejected || msg->extended) {
     wrx_revoke();
-    return false;
+  } else {
+    const bool waiting = safety.wrx_lkas_hold != WRX_LKAS_CLEAR;
+    wrx_update_inhibits(msg, waiting);
+    if (!wrx_inputs_fresh() || (safety.wrx_inhibits != 0U)) {
+      wrx_revoke();
+    } else {
+      wrx_update_cruise(msg);
+      // Include both the first Ready frame and the inactive camera frame after Off.
+      if ((waiting || (safety.wrx_lkas_hold != WRX_LKAS_CLEAR)) && !wrx_can_wait_for_lkas()) {
+        wrx_revoke();
+      } else if (wrx_direction_blocked()) {
+        wrx_revoke();
+      } else {
+        wrx_update_motion(msg);
+      }
+    }
   }
-  // Driver torque suppresses each request without cancelling the cruise session.
-  // EPS errors on the same frame still revoke authorization in wrx_mads_rx.
-  if (wrx_driver_override() || safety.wrx_override_pending || (safety.wrx_inhibits != 0U) ||
-      (safety.wrx_lkas_hold != WRX_LKAS_CLEAR) || safety.wrx_direction_ambiguous || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
-    return false;
-  }
-  if (safety.wrx_cruise.acc) {
-    return safety.controls_allowed;
-  }
-  const bool brake_blocks = safety.brake_pressed && (!safety.wrx_request_prev ||
-                            safety.m_mads_state.disengage_lateral_on_brake || safety.m_mads_state.pause_lateral_on_brake);
+}
+
+static bool wrx_lateral_allowed(void) {
+  bool allowed = false;
+  if (!wrx_inputs_fresh()) {
+    // Revoke even if the first indication of a fault is at TX.
+    wrx_revoke();
+  } else if (wrx_driver_override() || safety.wrx_override_pending || (safety.wrx_inhibits != 0U) ||
+             (safety.wrx_lkas_hold != WRX_LKAS_CLEAR) || safety.wrx_direction_ambiguous || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
+    // Suppress this request without cancelling cruise on a driver override.
+  } else if (safety.wrx_cruise.acc) {
+    allowed = safety.controls_allowed;
+  } else {
+    const bool brake_blocks = safety.brake_pressed && (!safety.wrx_request_prev ||
+                              safety.m_mads_state.disengage_lateral_on_brake || safety.m_mads_state.pause_lateral_on_brake);
 #ifdef WRX_RESTART_REPLAY
-  wrx_replay_only();
+    wrx_replay_only();
 #endif
 #ifdef WRX_SHIFT_REPLAY
-  wrx_shift_replay_only();
+    wrx_shift_replay_only();
 #endif
-  return safety.wrx_main_qualified && safety.controls_allowed_lateral && safety.heartbeat_engaged_mads &&
-         safety.wrx_dashboard && !brake_blocks && wrx_independent_motion();
+    allowed = safety.wrx_main_qualified && safety.controls_allowed_lateral && safety.heartbeat_engaged_mads &&
+              safety.wrx_dashboard && !brake_blocks && wrx_independent_motion();
+  }
+  return allowed;
 }
