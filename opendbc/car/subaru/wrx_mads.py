@@ -98,12 +98,22 @@ class WrxMadsInterface(CarInterface):
     gears = zip(status["WRX_Gear_Indicator"], status["Clutch_Depressed"], strict=True)
     neutrals = iter(pt.vl_all["Throttle"]["Neutral"])
     wheels = zip(*(speeds[w] for w in ("FL", "FR", "RL", "RR")), strict=True)
-    for _, frames in can_packets:
+    # Record the clutch edge in wire order. A later wheel report cannot
+    # qualify an earlier edge, even if card drains both in one iteration.
+    in_drive = not clutch and not neutral and 1 <= gear <= 6
+    shift_start = None
+    for stamp, frames in can_packets:
       for addr, _, bus in frames:
         if bus == pt.bus and addr == 0x40:
           neutral = next(neutrals)
+          in_drive &= not neutral
         elif bus == alt.bus and addr == 0x241:
           gear, clutch = next(gears)
+          if in_drive and clutch and self.restart == Restart.MOVING:
+            shift_start = stamp
+          if not clutch:
+            shift_start = None
+          in_drive &= not clutch and 1 <= gear <= 6
         elif bus == alt.bus and addr == 0x13A:
           speed = sum(next(wheels)) * CV.KPH_TO_MS / 4
           rolling = self.restart in (Restart.CREEP, Restart.LAUNCH)
@@ -119,6 +129,7 @@ class WrxMadsInterface(CarInterface):
             self.restart = Restart.WAIT
           elif self.restart == Restart.MOVING or rolling:
             self.restart = Restart.STOPPED if not gear and (clutch or neutral) else Restart.MOVING
+    return shift_start
 
   def _brake_allows_standby(self, cs):
     # Remain Active can continue a request through braking. After a
@@ -128,7 +139,7 @@ class WrxMadsInterface(CarInterface):
   def _standby_minimum(self, cs):
     return (16 if self._holding else 20) * CV.MPH_TO_MS
 
-  def _standby_shift(self, prev, cs, can_packets):
+  def _standby_shift(self, prev, cs, can_packets, shift_start):
     # Device policy requires confirmed forward gear. Replay overrides only this decision.
     return False
 
@@ -198,12 +209,13 @@ class WrxMadsInterface(CarInterface):
       self._last_withdrawal = now
     self._clear = not revoked and main_clear and not cancel
     dash = cam.vl["ES_DashStatus"]
+    shift_start = None
     if (not self._clear or cs.cruiseState.enabled or not self.lateral_allowed or not self.switch.main_available or
         not dash["Cruise_On"] or not dash["Display_Own_Car"]):
       self.restart = Restart.WAIT
     elif self.restart != Restart.WAIT:
       try:
-        self._restart_samples(can_packets, pt, alt, *prior)
+        shift_start = self._restart_samples(can_packets, pt, alt, *prior)
       except (StopIteration, ValueError):
         # Missing or inconsistent decoded samples cannot qualify a restart.
         self.restart = Restart.WAIT
@@ -229,7 +241,7 @@ class WrxMadsInterface(CarInterface):
       cs.gearShifter = Gear.neutral
     elif healthy and cs.wrxStandbyDrive:
       cs.gearShifter = Gear.drive
-    cs.wrxStandbyShift = self._standby_shift(prev, cs, can_packets)
+    cs.wrxStandbyShift = self._standby_shift(prev, cs, can_packets, shift_start)
     # A clipped inactive angle cannot represent the wheel outside the sender's range.
     angle_in_range = abs(cs.steeringAngleDeg) <= self.CC.p.ANGLE_LIMITS.STEER_ANGLE_MAX
     cs.blockPcmEnable |= (not self._clear or not cs.cruiseState.available or not dash["Cruise_On"] or not dash["Display_Own_Car"] or
