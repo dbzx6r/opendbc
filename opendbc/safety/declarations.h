@@ -413,6 +413,9 @@ typedef struct {
   bool wrx_request_prev;
   bool wrx_interrupted;
   bool wrx_override_pending;
+  bool wrx_touched;
+  uint32_t wrx_touch_start_ts;
+  uint32_t wrx_touch_last_ts;
   bool wrx_stopped_repeat;
   bool wrx_dashboard;
   bool wrx_clutch;

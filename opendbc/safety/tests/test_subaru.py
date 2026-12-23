@@ -388,6 +388,129 @@ class WrxMadsFixture(unittest.TestCase):
     self.assertFalse(self.request())
 
 
+class TestWrxTouch(WrxMadsFixture):
+  """A brief, light touch may continue an existing request. Nothing else may."""
+  def steering(self, acc=False):
+    self.start()
+    for _ in range(3):
+      self.cycle(main=False, moving=True)
+    self.cycle(pulse=True, moving=True)
+    self.cycle(moving=True)
+    if acc:
+      self.rx("ES_Status", 1, Cruise_Activated=1)
+      self.rx("ES_Distance", 1)
+      self.rx("WRX_Cruise_Status", 1, Cruise_On=1)
+    self.assertTrue(self.request())
+
+  def torque(self, torque, ms=20):
+    self.time_us += ms * 1000
+    self.safety.set_timer(self.time_us)
+    self.rx("Steering_Torque", 0, Steer_Torque_Sensor=torque)
+
+  def relax(self, ms):
+    # The torque stream alone cannot keep the other inputs fresh.
+    for _ in range(ms // 50):
+      self.cycle(moving=True)
+
+  def check(self, active):
+    self.assertEqual(self.request(), active)
+    for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+      self.assertEqual(state.wrx_request_prev, active)
+
+  def test_brief_touch(self):
+    for torque in (81, -81, 150, -150):
+      with self.subTest(torque=torque):
+        self.steering()
+        for _ in range(5):  # 0-80 ms
+          self.torque(torque)
+          self.check(libsafety_py.WRX_CONTINUITY)
+        self.torque(0)
+        self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
+
+  def test_sustained_touch(self):
+    self.steering()
+    for _ in range(5):
+      self.torque(81)
+      self.check(libsafety_py.WRX_CONTINUITY)
+    self.torque(81)  # 100 ms
+    self.check(False)
+    self.torque(0)
+    self.assertFalse(self.request())  # still needs an inactive command
+    self.assertTrue(self.request(False))
+    self.assertTrue(self.request())
+
+  def test_deadline_without_a_new_torque_sample(self):
+    self.steering()
+    self.torque(81)
+    self.check(libsafety_py.WRX_CONTINUITY)
+    self.time_us += 99_999
+    self.safety.set_timer(self.time_us)
+    self.check(libsafety_py.WRX_CONTINUITY)
+    self.time_us += 1
+    self.safety.set_timer(self.time_us)
+    self.check(False)
+
+  def test_hard_push_releases_immediately(self):
+    for torque in (151, -151):
+      for first in (0, 81):
+        with self.subTest(torque=torque, first=first):
+          self.steering()
+          self.torque(first)
+          self.torque(torque)
+          self.check(False)
+          self.torque(0)
+          self.assertFalse(self.request())
+
+  def test_repeated_touches_share_one_deadline(self):
+    self.steering()
+    for i in range(3):
+      self.torque(90 if i % 2 == 0 else -90)
+      self.check(libsafety_py.WRX_CONTINUITY)
+      self.torque(80)
+      if not libsafety_py.WRX_CONTINUITY:
+        self.assertTrue(self.request(False))
+      self.assertTrue(self.request())
+    self.torque(-90)  # 120 ms after the first
+    self.check(False)
+
+  def test_relaxing_starts_a_new_touch(self):
+    self.steering()
+    self.torque(90)
+    self.check(libsafety_py.WRX_CONTINUITY)
+    self.relax(100)
+    self.assertTrue(self.request(False))
+    self.assertTrue(self.request())
+    self.torque(90)
+    self.check(libsafety_py.WRX_CONTINUITY)
+
+  def test_touch_cannot_start_or_resume_steering(self):
+    self.steering()
+    self.assertTrue(self.request(False))
+    self.torque(81)
+    self.check(False)
+    self.torque(0)
+    self.assertTrue(self.request(False))
+    self.assertTrue(self.request())
+
+  def test_touch_needs_confirmed_gear(self):
+    for name, bus, values in (("Cruise_Status", 1, {"WRX_Gear_Indicator": 2, "Clutch_Depressed": 1}),
+                              ("Cruise_Status", 1, {"WRX_Gear_Indicator": 0}),
+                              ("Throttle", 0, {"Engine_RPM": 1200, "Neutral": 1})):
+      for acc in (False, True):
+        with self.subTest(values=values, acc=acc):
+          self.steering(acc=acc)
+          self.torque(81)
+          self.rx(name, bus, **values)
+          self.check(False)
+
+  def test_touch_during_acc(self):
+    self.steering(acc=True)
+    self.torque(81)
+    self.check(libsafety_py.WRX_CONTINUITY)
+    self.torque(151)
+    self.check(False)
+
+
 class TestWrxMadsStop(WrxMadsFixture):
   def test_first_request_after_stop_obeys_sender_limits(self):
     # The speed history still includes standstill, where the vehicle model

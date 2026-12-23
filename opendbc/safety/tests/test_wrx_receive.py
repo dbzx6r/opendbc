@@ -1,5 +1,6 @@
 """Receive-side protections shared by the standard and restart replay WRX profiles."""
 from opendbc.safety import ALTERNATIVE_EXPERIENCE as ALT
+from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.safety.tests.test_subaru import WrxMadsFixture
 
 
@@ -55,7 +56,7 @@ class TestWrxReceive(WrxMadsFixture):
         self.cycle(moving=True)
         self.rx("Steering_Torque", 0, Steer_Torque_Sensor=sign * 80)
         self.assertTrue(self.request())
-        self.rx("Steering_Torque", 0, Steer_Torque_Sensor=sign * 81)
+        self.rx("Steering_Torque", 0, Steer_Torque_Sensor=sign * libsafety_py.WRX_OVERRIDE_TORQUE)
         self.rx("Steering_Torque", 0)
         self.assertTrue(self.safety.safety_controls_allowed_mads())
         self.assertFalse(self.request())

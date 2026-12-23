@@ -98,6 +98,7 @@ class WrxMadsInterface(CarInterface):
     self._oldest = self._now = 0
     self._clear = False
     self._override_pending = False
+    self._touch_held = False
     self._angle_rejected = False
     self._retime_after_echo = False
     self._last_withdrawal = 0
@@ -163,6 +164,10 @@ class WrxMadsInterface(CarInterface):
     # Earlier WRX firmware always requires a confirmed gear.
     return False
 
+  def _driver_override(self):
+    # Earlier WRX firmware withdraws on the first sample above the threshold.
+    return any(abs(t) > 80 for t in self.can_parsers[Bus.pt].vl_all["Steering_Torque"]["Steer_Torque_Sensor"])
+
   def update(self, can_packets):
     prev = self.CS.out
     pt, alt, cam = (self.can_parsers[b] for b in (Bus.pt, Bus.alt, Bus.cam))
@@ -213,9 +218,9 @@ class WrxMadsInterface(CarInterface):
     cs.invalidLkasSetting = any(any(_samples(cam, "ES_LKAS_State", signal)) for signal in ("LKAS_Dash_State", "LKAS_ACTIVE"))
     cs.stockAeb |= any(_samples(alt, "ES_Brake", "AEB_Status"))
     # Preserve a brief override through the next periodic steering message.
-    override = any(abs(t) > 80 for t in pt.vl_all["Steering_Torque"]["Steer_Torque_Sensor"])
+    override = self._driver_override()
     self._override_pending |= override
-    cs.steeringPressed |= override
+    cs.steeringPressed = override or (cs.steeringPressed and not self._touch_held)
     if cs.steeringPressed and self.switch.main_available and not was_available:
       self.switch.reset()  # Only an existing session may resume on release.
     eps_fault = any(any(_samples(pt, "Steering_Torque", s)) for s in ("Steer_Error_1", "Steer_Error_2", "Steer_Warning"))
@@ -469,3 +474,31 @@ class WrxContinuityInterface(WrxC3Interface):
     else:
       self.phase = Shift.IDLE
     return result
+
+
+class WrxTouchInterface(WrxContinuityInterface):
+  """C5 keeps steering through a brief, light touch. Holding or pushing harder still overrides."""
+  TOUCH_TORQUE = 150
+  # Panda allows 100 ms. Withdraw first so its limit is only a backstop.
+  TOUCH_NS = 90_000_000
+  RELAX_NS = 100_000_000
+
+  def __init__(self, CP):
+    super().__init__(CP)
+    self._touch_start = self._touch_last = 0
+
+  def _driver_override(self):
+    pt, alt = self.can_parsers[Bus.pt], self.can_parsers[Bus.alt]
+    torques = _samples(pt, "Steering_Torque", "Steer_Torque_Sensor")
+    if any(abs(t) > 80 for t in torques):
+      # Repeated pushes share one deadline until the driver relaxes.
+      if not self._touch_last or not 0 <= self._now - self._touch_last < self.RELAX_NS:
+        self._touch_start = self._now
+      self._touch_last = self._now
+    # Panda requires the same confirmed gear. Shifts keep the first-sample withdrawal.
+    in_gear = (self.phase == Shift.IDLE and all(1 <= g <= 6 for g in _samples(alt, "Cruise_Status", "WRX_Gear_Indicator")) and
+               not any(_samples(alt, "Cruise_Status", "Clutch_Depressed")) and not any(_samples(pt, "Throttle", "Neutral")))
+    self._touch_held = (self.CC.last_angle_request and not self._angle_rejected and not self._override_pending and in_gear and
+                        all(abs(t) <= self.TOUCH_TORQUE for t in torques) and
+                        0 <= self._now - self._touch_start < self.TOUCH_NS)
+    return not self._touch_held and any(abs(t) > 80 for t in torques)

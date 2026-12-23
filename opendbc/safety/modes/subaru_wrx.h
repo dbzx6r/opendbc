@@ -158,9 +158,42 @@ static bool wrx_inputs_fresh(void) {
   return fresh;
 }
 
-static bool wrx_driver_override(void) {
+static bool wrx_driver_touch(void) {
   const int torque = safety.torque_driver.values[0];
   return (torque > 80) || (torque < -80);
+}
+
+#ifdef WRX_MADS_CONTINUITY
+// Engineering limits. A light touch within the first 100 ms may continue
+// steering that is already active in a confirmed gear. It never starts it.
+#define WRX_TOUCH_US 100000U
+#define WRX_TOUCH_TORQUE 150
+
+static void wrx_update_touch(void) {
+  if (wrx_driver_touch()) {
+    // Repeated pushes share one deadline until the driver relaxes for as long.
+    if (!safety.wrx_touched || (safety_get_ts_elapsed(safety_ts, safety.wrx_touch_last_ts) >= WRX_TOUCH_US)) {
+      safety.wrx_touch_start_ts = safety_ts;
+    }
+    safety.wrx_touched = true;
+    safety.wrx_touch_last_ts = safety_ts;
+  }
+}
+
+static bool wrx_touch_held(void) {
+  const int torque = safety.torque_driver.values[0];
+  return safety.wrx_request_prev && safety.wrx_gear && !safety.wrx_clutch && !safety.wrx_neutral &&
+         (torque <= WRX_TOUCH_TORQUE) && (torque >= -WRX_TOUCH_TORQUE) &&
+         (safety_get_ts_elapsed(safety_ts, safety.wrx_touch_start_ts) < WRX_TOUCH_US);
+}
+#endif
+
+static bool wrx_driver_override(void) {
+  bool override = wrx_driver_touch();
+#ifdef WRX_MADS_CONTINUITY
+  override = override && !wrx_touch_held();
+#endif
+  return override;
 }
 
 // Retain only a previously authorized, already inactive session below the
@@ -271,6 +304,9 @@ static void wrx_update_inhibits(const CANPacket_t *msg, bool waiting) {
   // Each inhibit is cleared only by a good sample of the same signal.
   bool inhibit = false;
   if (msg->addr == MSG_SUBARU_Steering_Torque) {
+#ifdef WRX_MADS_CONTINUITY
+    wrx_update_touch();
+#endif
     // A brief override and release can both arrive between two angle commands.
     if (wrx_driver_override() && (safety.wrx_request_prev || safety.wrx_interrupted)) {
       safety.wrx_override_pending = true;

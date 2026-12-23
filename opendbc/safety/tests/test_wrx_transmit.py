@@ -82,7 +82,7 @@ class TestWrxTransmit(WrxMadsFixture):
         elif reason == "speed":
           self.cycle(moving=True, speed_kph=84 * 0.057)
         elif reason == "override":
-          self.rx("Steering_Torque", 0, Steer_Torque_Sensor=81)
+          self.rx("Steering_Torque", 0, Steer_Torque_Sensor=libsafety_py.WRX_OVERRIDE_TORQUE)
           self.rx("Steering_Torque", 0)
         else:
           self.assertTrue(self.request(False))
@@ -151,7 +151,7 @@ class TestWrxTransmit(WrxMadsFixture):
     self.assertFalse(self.safety.safety_controls_allowed_mads())
     self.active()
     self.cycle(moving=True, speed_kph=14)
-    self.rx("Steering_Torque", 0, Steer_Torque_Sensor=81)
+    self.rx("Steering_Torque", 0, Steer_Torque_Sensor=libsafety_py.WRX_OVERRIDE_TORQUE)
     self.rx("Steering_Torque", 0)
     self.cycle(moving=True)
     for state in (self.safety.safety_a.state, self.safety.safety_b.state):
@@ -284,7 +284,7 @@ class TestWrxTransmit(WrxMadsFixture):
     self.active()
     # Torque can arrive after TX but before the next wheel report. The
     # pending withdrawal invalidates that request even after torque drops.
-    self.rx("Steering_Torque", 0, Steer_Torque_Sensor=81)
+    self.rx("Steering_Torque", 0, Steer_Torque_Sensor=libsafety_py.WRX_OVERRIDE_TORQUE)
     self.rx("Steering_Torque", 0)
     self.rx("Wheel_Speeds", 1, **dict.fromkeys(("FL", "FR", "RL", "RR"), 50))
     for state in (self.safety.safety_a.state, self.safety.safety_b.state):
@@ -359,7 +359,7 @@ class TestWrxTransmit(WrxMadsFixture):
 
   def test_current_inputs_can_veto_a_granted_session(self):
     for name, bus, fields in (
-      ("Steering_Torque", 0, {"Steer_Torque_Sensor": 81}),
+      ("Steering_Torque", 0, {"Steer_Torque_Sensor": libsafety_py.WRX_OVERRIDE_TORQUE}),
       ("ES_DashStatus", 2, {"Cruise_On": 1, "Display_Own_Car": 0}),
       ("Throttle", 0, {"Engine_RPM": 1000, "Neutral": 1}),
       ("Cruise_Status", 1, {"WRX_Gear_Indicator": 0}),

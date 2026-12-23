@@ -13,6 +13,8 @@ from opendbc.safety import LEN_TO_DLC
 libsafety_dir = os.path.dirname(os.path.abspath(__file__))
 # Exercise the same compile selection as the WRX development application.
 WRX_CONTINUITY = os.environ.get("SAFETY_WRX_CONTINUITY") == "1"
+# First torque that withdraws active in-gear steering at once. A lighter touch has a deadline.
+WRX_OVERRIDE_TORQUE = 151 if WRX_CONTINUITY else 81
 WRX_RESTART_REPLAY = WRX_CONTINUITY or os.environ.get("SAFETY_WRX_RESTART_REPLAY") == "1"
 WRX_SHIFT_REPLAY = WRX_CONTINUITY or os.environ.get("SAFETY_WRX_SHIFT_REPLAY") == "1"
 
