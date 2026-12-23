@@ -364,8 +364,39 @@ class TestWrxMadsStop(unittest.TestCase):
     self.rx("ES_Distance", 1, Cruise_Cancel=pulse)
     self.rx("WRX_Cruise_Status", 1, Cruise_On=main, Cruise_Cancel=pulse)
 
-  def request(self, active=True):
-    return self.safety.safety_tx_hook(self.pack_tx("ES_LKAS_ANGLE", 0, {"LKAS_Request": active, "SET_3": 3}))
+  def request(self, active=True, angle=0):
+    return self.safety.safety_tx_hook(self.pack_tx("ES_LKAS_ANGLE", 0, {"LKAS_Request": active, "LKAS_Output": angle, "SET_3": 3}))
+
+  def test_first_request_after_stop_obeys_sender_limits(self):
+    # The speed history still includes standstill, where the vehicle model
+    # alone would allow a much larger step. Exercise each bound separately.
+    for sign in (-1, 1):
+      for previous, measured, requested, allowed in (
+        (0, 0, 5, True), (0, 1, 5.01, False), (1, 0, 5.01, False),
+        (189, 190, 190, True), (189, 190, 190.01, False), (190, 190.01, 190, False),
+        (190, 205, 190, False),
+      ):
+        with self.subTest(sign=sign, previous=previous, measured=measured, requested=requested):
+          self.slow_session()
+          self.cycle()
+          self.cycle(moving=True, speed_kph=33)
+          self.rx("Steering_2", 0, Steering_Angle=sign * previous)
+          self.assertTrue(self.request(False, sign * previous))
+          self.rx("Steering_2", 0, Steering_Angle=sign * measured)
+          self.assertEqual(bool(self.request(True, sign * requested)), allowed)
+          self.assertEqual(self.safety.safety_a.state.wrx_request_prev, allowed)
+          self.assertTrue(self.safety.safety_controls_allowed_mads())
+
+  def test_inactive_angle_and_acc_handoff(self):
+    self.slow_session()
+    self.assertFalse(self.request(False, 1))
+    self.assertTrue(self.request(False, 0))
+    # ACC uses the stock policy even below the independent restart speed.
+    self.rx("ES_Status", 1, Cruise_Activated=1)
+    self.rx("ES_Distance", 1)
+    self.rx("WRX_Cruise_Status", 1, Cruise_On=1)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertTrue(self.request(True, 0.1))
 
   def slow_session(self, bsd=True):
     self.start(bsd=bsd)

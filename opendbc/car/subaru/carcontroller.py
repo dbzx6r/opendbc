@@ -88,7 +88,15 @@ class CarController(CarControllerBase):
         if lat_active:
           # Preserve the jerk limit when the previous angle is outside the acceleration bound.
           max_delta = min(get_max_angle_delta_vm(max(CS.out.vEgo, 1), self.VM, self.p), self.p.ANGLE_LIMITS.MAX_ANGLE_RATE)
-          apply_angle = rate_limit(apply_angle, self.apply_angle_last, -max_delta, max_delta)
+          limited_angle = rate_limit(apply_angle, self.apply_angle_last, -max_delta, max_delta)
+          # At handback the rate limit can put a clipped target back outside the
+          # acceleration bound. Also check the wheel has not moved past the first step.
+          if (self.CP.carFingerprint == CAR.SUBARU_WRX_2024 and CC.wrxMadsMonoTime and not self.last_angle_request and
+              (limited_angle != apply_angle or abs(limited_angle - CS.out.steeringAngleDeg) > self.p.ANGLE_LIMITS.MAX_ANGLE_RATE)):
+            lat_active = False
+            apply_angle = self.angle_filter.x = CS.out.steeringAngleDeg
+          else:
+            apply_angle = limited_angle
         self.apply_angle_last = apply_angle
         self.last_angle_request = lat_active
         can_sends.append(subarucan.create_steering_control_angle(self.packer, self.apply_angle_last, lat_active))

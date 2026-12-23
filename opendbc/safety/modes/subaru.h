@@ -154,7 +154,19 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     int desired_angle = -1 * to_signed(GET_BYTES_LE(msg, 5, 3) & 0x1FFFFU, 17);
     bool lkas_request = GET_BIT(msg, 12U);
 
-    const bool lateral_allowed = safety.m_mads_state.system_enabled ? wrx_lateral_allowed() : safety.controls_allowed;
+    bool lateral_allowed = safety.m_mads_state.system_enabled ? wrx_lateral_allowed() : safety.controls_allowed;
+    if (safety.m_mads_state.system_enabled && !safety.wrx_cruise.acc && lkas_request) {
+      // The vehicle-model bounds grow at low speeds. Independently enforce
+      // the WRX sender's fixed limits too, including the first step after a stop.
+      const int max_angle = SUBARU_ANGLE_STEERING_LIMITS.max_angle;
+      const int max_step = 5 * 100;  // 5 degrees per 50 Hz command
+      const int measured = safety.angle_meas.values[0];
+      const bool angle_ok = !safety_max_limit_check(desired_angle, max_angle, -max_angle) &&
+                            !safety_max_limit_check(measured, max_angle, -max_angle);
+      const bool step_ok = !safety_max_limit_check(desired_angle - safety.desired_angle_last, max_step, -max_step);
+      const bool entry_ok = safety.wrx_request_prev || !safety_max_limit_check(desired_angle - measured, max_step, -max_step);
+      lateral_allowed = lateral_allowed && angle_ok && step_ok && entry_ok;
+    }
     violation = steer_angle_cmd_checks_vm_allowed(desired_angle, lkas_request, SUBARU_ANGLE_STEERING_LIMITS, SUBARU_STEERING_PARAMS, lateral_allowed);
     if (safety.m_mads_state.system_enabled) {
       if (!lkas_request && !violation) {

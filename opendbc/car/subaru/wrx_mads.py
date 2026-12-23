@@ -161,8 +161,10 @@ class WrxMadsInterface(CarInterface):
       cs.gearShifter = Gear.drive
     minimum = (16 if self._holding else 20) * CV.MPH_TO_MS
     dash = cam.vl["ES_DashStatus"]
+    # A clipped inactive angle cannot represent the wheel outside the sender's range.
+    angle_in_range = abs(cs.steeringAngleDeg) <= self.CC.p.ANGLE_LIMITS.STEER_ANGLE_MAX
     cs.blockPcmEnable |= (not self._clear or not cs.cruiseState.available or not dash["Cruise_On"] or not dash["Display_Own_Car"] or
-                          cs.cruiseState.nonAdaptive or cs.gearShifter != Gear.drive or min(cs.vEgoRaw, cs.vEgo) < minimum or
+                          not angle_in_range or cs.cruiseState.nonAdaptive or cs.gearShifter != Gear.drive or min(cs.vEgoRaw, cs.vEgo) < minimum or
                           cs.seatbeltUnlatched or cs.doorOpen or cs.espDisabled or cs.espActive or cs.parkingBrake)
     # Keep the timing adjustment through a brake-only wait, never across
     # a shift, override, main-off or fault. It carries no steering target.
