@@ -88,17 +88,57 @@ class TestWrxDrive(WrxMadsFixture):
         self.wheels(84)
         self.check(False)
         self.assertTrue(self.request(False))
-        # A dip without a stop is a new start.
-        for raw, allowed in ((282, False), (283, True)):
+        # A near-stop counts as a stop, so steering can return at 3 mph.
+        for raw, allowed in ((1, False), (84, False), (85, True), (282, True)):
           self.wheels(raw)
           self.check(allowed)
 
-  def test_brief_dip_between_commands_withdraws(self):
+  def test_near_stop_needs_prior_steering(self):
+    self.rolling(request=False)
+    for raw, allowed in ((600, True), (84, False), (85, False), (282, False), (283, True)):
+      self.wheels(raw)
+      if raw != 600:
+        self.check(allowed)
+
+  def test_interruption_above_the_floor_still_needs_entry_speed(self):
     self.rolling()
-    self.driveline(0, True)
-    self.wheels(84)
     self.wheels(200)
+    self.assertTrue(self.request(False))
     self.check(False)
+    self.wheels(283)
+    self.check(True)
+
+  def test_brake_cannot_start_steering_after_a_near_stop(self):
+    self.rolling()
+    self.wheels(84)
+    self.assertTrue(self.request(False))
+    self.rx("Brake_Status", 1, Brake=1)
+    self.wheels(142)
+    self.check(False)
+    self.rx("Brake_Status", 1, Brake=0)
+    self.check(True)
+
+  def test_near_stop_history_is_lost_with_the_session(self):
+    for name, bus, fields in (("WRX_Cruise_Status", 1, {"Cruise_On": 0}), ("WRX_Direction", 1, dict.fromkeys(("State_1", "State_2", "State_3", "State_4"), 3)),
+                              ("BodyInfo", 0, {"WRX_Reverse": 1})):
+      with self.subTest(name=name):
+        self.rolling()
+        self.wheels(84)
+        self.assertTrue(self.request(False))
+        self.rx(name, bus, **fields)
+        self.wheels(142)
+        self.check(False)
+
+  def test_brief_dip_between_commands_is_a_new_start(self):
+    # Even if the host missed the dip, the first command must stay near the wheel.
+    for angle, allowed in ((0, True), (6, False)):
+      with self.subTest(angle=angle):
+        self.rolling()
+        self.driveline(0, True)
+        self.wheels(84)
+        self.wheels(200)
+        self.rx("Steering_2", 0, Steering_Angle=angle)
+        self.check(allowed)
 
   def test_launch_with_the_clutch_slipping(self):
     self.rolling()

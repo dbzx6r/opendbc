@@ -334,12 +334,16 @@ static void wrx_update_motion(const CANPacket_t *msg) {
       (safety.wrx_lkas_hold != WRX_LKAS_CLEAR)) {
     safety.wrx_restart = WRX_RESTART_WAIT;
   } else if (msg->addr == MSG_SUBARU_Wheel_Speeds) {
-    const bool rolling = (safety.wrx_restart == WRX_RESTART_CREEP) || (safety.wrx_restart == WRX_RESTART_LAUNCH);
+    bool rolling = (safety.wrx_restart == WRX_RESTART_CREEP) || (safety.wrx_restart == WRX_RESTART_LAUNCH);
+    const float speed = vehicle_speed_ms(safety.vehicle_speed.values[0]);
+#ifdef WRX_MADS_CONTINUITY
+    // Rolling below the hold speed counts as a stop. It has the same limits.
+    rolling = rolling || ((safety.wrx_restart == WRX_RESTART_MOVING) && (speed < WRX_HOLD_SPEED));
+#endif
     if (safety.vehicle_moving) {
       if ((safety.wrx_restart == WRX_RESTART_REQUESTED) && safety.wrx_request_prev) {
         safety.wrx_restart = safety.wrx_override_pending ? WRX_RESTART_WAIT : WRX_RESTART_MOVING;
       } else if ((safety.wrx_restart == WRX_RESTART_STOPPED) || rolling) {
-        const float speed = vehicle_speed_ms(safety.vehicle_speed.values[0]);
         if (speed >= WRX_ENTRY_SPEED) {
           safety.wrx_restart = WRX_RESTART_MOVING;
         } else {

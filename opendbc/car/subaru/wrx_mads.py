@@ -92,6 +92,7 @@ class WrxMadsInterface(CarInterface):
   ENTRY_SPEED = 20 * CV.MPH_TO_MS
   HOLD_SPEED = 16 * CV.MPH_TO_MS
   RESTART_SPEED = 5 * CV.MPH_TO_MS
+  NEAR_STOP = False
 
   def __init__(self, CP):
     super().__init__(CP)
@@ -132,7 +133,7 @@ class WrxMadsInterface(CarInterface):
           if speed:
             if self.restart == Restart.REQUESTED and self._holding:
               self.restart = Restart.WAIT if self._override_pending else Restart.MOVING
-            elif self.restart == Restart.STOPPED or rolling:
+            elif self.restart == Restart.STOPPED or rolling or (self.NEAR_STOP and self.restart == Restart.MOVING and speed < self.HOLD_SPEED):
               if speed >= self.ENTRY_SPEED:
                 self.restart = Restart.MOVING
               else:
@@ -308,15 +309,17 @@ class WrxRestartInterface(WrxMadsInterface):
 
 
 class WrxDriveInterface(WrxRestartInterface):
-  """C6 treats a car rolling forward as in Drive, like sunnypilot's manual cars.
+  """C7 treats a car rolling forward as in Drive, like sunnypilot's manual cars.
 
   The clutch, neutral and gear readings do not withdraw steering. Reverse, any
   wheel that does not report forward and unknown gear codes still do. Active
-  steering also continues through a brief, light touch.
+  steering also continues through a brief, light touch. Rolling below the
+  hold speed counts as a stop, so steering can return at that speed.
   """
   ENTRY_SPEED = 10 * CV.MPH_TO_MS
   HOLD_SPEED = 3 * CV.MPH_TO_MS
   RESTART_SPEED = HOLD_SPEED
+  NEAR_STOP = True
   TOUCH_TORQUE = 150
   # Panda allows 100 ms. Withdraw first so its limit is only a backstop.
   TOUCH_NS = 90_000_000

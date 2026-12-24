@@ -34,7 +34,8 @@ class TestWrxTransmit(WrxMadsFixture):
         self.cycle(moving=True, speed_kph=(self.restart_code - 1) * 0.057)
         self.assertFalse(self.request())
         self.cycle(moving=True, speed_kph=self.restart_code * 0.057)
-        self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY and (clutch or neutral))
+        # The development application also counts the roll below 3 mph as a stop.
+        self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY or (libsafety_py.WRX_RESTART_REPLAY and (clutch or neutral)))
         self.cycle(moving=True, speed_kph=33)
         self.assertTrue(self.request())
         self.cycle(moving=True, speed_kph=25)
@@ -54,7 +55,7 @@ class TestWrxTransmit(WrxMadsFixture):
         self.slow_session(bsd)
         # Adjacent raw codes straddle 10 mph, then 3 mph.
         for code, allowed in ((282, False), (283, True), (282, True), (142, True), (85, True),
-                              (84, False), (85, False), (282, False), (283, True)):
+                              (84, False), (85, True), (282, True), (283, True)):
           self.cycle(moving=True, speed_kph=code * 0.057)
           expected = allowed and libsafety_py.WRX_CONTINUITY
           self.assertEqual(self.request(), expected, code)
@@ -88,9 +89,11 @@ class TestWrxTransmit(WrxMadsFixture):
           self.assertTrue(self.request(False))
         self.cycle(moving=True, speed_kph=10, brake=reason == "brake")
         self.assertFalse(self.safety.get_controls_allowed())
-        self.assertFalse(self.request())
+        # Only a near-stop lets steering return below 10 mph, as a new start.
+        near_stop = reason == "speed" and libsafety_py.WRX_CONTINUITY
+        self.assertEqual(self.request(), near_stop)
         self.assertTrue(self.request(False))
-        self.assertFalse(self.request())
+        self.assertEqual(self.request(), near_stop)
 
   def test_heartbeat_gap_requires_fresh_handback(self):
     for event in ("brake", "measured", "valid"):
