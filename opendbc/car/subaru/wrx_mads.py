@@ -46,6 +46,12 @@ class _WrxMadsController(CarController):
   _steer_phase = 0
   camera_frame = -2
   recovering = False
+  # Panda takes one command per camera frame. The two clocks drift, so a
+  # command can cross the next camera frame and lose its slot.
+  crowded = False
+  _behind = 0
+  # One second. A single late read must not move the sender.
+  BEHIND_COMMANDS = 50
   # The rack answers a new request about 80 ms late. A command that is already
   # far ahead snaps the wheel, and the torque sensor reads that as the driver.
   # Engineering limits from recorded starts: 0.1 deg per 20 ms command for
@@ -68,15 +74,22 @@ class _WrxMadsController(CarController):
   def _steer_due(self, lat_active):
     if self.frame % self.p.STEER_STEP != self._steer_phase:
       return False
+    behind = self.camera_frame == self.frame - 1
+    self._behind = self._behind + 1 if behind else 0
+    # Move before a collision. Never hold back a withdrawal.
+    move = (self.crowded or self._behind >= self.BEHIND_COMMANDS) and (lat_active or not self.last_angle_request)
+    self.crowded = False
     # Inactive ticks during braking must not consume the timing adjustment.
     if self.recovering and lat_active:
       self.recovering = False
-      # Only shift the first eligible retry after an inactive echo.
-      # Waiting one tick moves the 50 Hz sender onto the camera's tick
-      # without advancing a request, delaying withdrawal or queuing a target.
-      if self.camera_frame == self.frame - 1:
-        self._steer_phase = (self.frame + 1) % self.p.STEER_STEP
-        return False
+      # Shift the first eligible retry after an inactive echo.
+      move = True
+    # Waiting one tick moves the 50 Hz sender onto the camera's tick
+    # without advancing a request, delaying withdrawal or queuing a target.
+    if move and behind:
+      self._steer_phase = (self.frame + 1) % self.p.STEER_STEP
+      self._behind = 0
+      return False
     return True
 
   def _wrx_cruise_allowed(self, cs, cc):
@@ -112,6 +125,10 @@ class WrxMadsInterface(CarInterface):
     self._retime_after_echo = False
     self._last_withdrawal = 0
     self._last_source = 0
+    self._sent = None  # last angle payload
+    self._accepted = False, 0.0  # request and angle of the last submission echo
+    self._camera_counter = self._slot_used = None
+    self._missed = False
     self.restart = Restart.WAIT
 
   def _restart_samples(self, can_packets, pt, alt, gear, clutch, neutral):
@@ -142,6 +159,21 @@ class WrxMadsInterface(CarInterface):
             self.restart = Restart.WAIT
           elif self.restart == Restart.MOVING or rolling:
             self.restart = Restart.STOPPED if not gear and (clutch or neutral) else Restart.MOVING
+
+  def _own_angle(self, data):
+    # Panda replaces the counter and checksum. The rest must match our last command.
+    return self._sent is not None and len(data) == 8 and not (data[1] ^ self._sent[1]) & 0xF0 and data[2:] == self._sent[2:]
+
+  def _missed_slot(self, data):
+    # Panda had already used this camera frame, so the refusal says nothing
+    # about permission. Continue once from the last angle that was submitted.
+    # Panda still checks that command in full. Another refusal withdraws.
+    if (self._missed or not self._holding or not self.CC.standby or not self._accepted[0] or not self._own_angle(data) or
+        self._slot_used is None or self._slot_used != self._camera_counter):
+      return False
+    self._missed = True
+    self.CC.apply_angle_last = self._accepted[1]
+    return True
 
   def _brake_allows_standby(self, cs):
     # Remain Active can continue a request through braking. After a
@@ -185,6 +217,8 @@ class WrxMadsInterface(CarInterface):
     self._now = now
     self._oldest = min(p.ts_nanos[m]["COUNTER"] for p, names in required for m in names)
     healthy &= self._oldest > 0 and 0 <= now - self._oldest <= WRX_INPUT_TIMEOUT_NS
+    cameras = [data[1] & 0xF for _, frames in can_packets for addr, data, bus in frames
+               if addr == 0x124 and bus == CanBus.camera and len(data) == 8]
     # The stock parser can ignore a malformed frame and retain the old value.
     for _, frames in can_packets:
       for addr, data, bus in frames:
@@ -193,6 +227,15 @@ class WrxMadsInterface(CarInterface):
         # at the normal cadence until one is submitted. Only Panda knows if it
         # was later cancelled and still checks every subsequent request.
         if addr == 0x124:
+          if bus == WRX_ANGLE_RETURNED and self._own_angle(data):
+            self._accepted = bool(data[1] & 0x10), self.CC.apply_angle_last
+            self._slot_used = data[1] & 0xF
+            self._missed = False
+            # This camera frame arrived after our last read, just before the
+            # command. A little more drift and the command would come first.
+            self.CC.crowded = self._slot_used in cameras
+          if bus == WRX_ANGLE_REJECTED and self._missed_slot(data):
+            continue
           if bus == WRX_ANGLE_REJECTED:
             self._angle_rejected = True
             self._retime_after_echo = True
@@ -204,6 +247,9 @@ class WrxMadsInterface(CarInterface):
             self._retime_after_echo = False
         if any(bus == p.bus and addr in p.addresses for p, _ in required):
           healthy &= len(data) == 8 and data[0] == subaru_checksum(addr, None, bytearray(data))
+
+    if cameras:
+      self._camera_counter = cameras[-1]
 
     cs.stockLkas = any(_samples(self.camera, "ES_LKAS_ANGLE", "LKAS_Request"))
     cs.invalidLkasSetting = any(any(_samples(cam, "ES_LKAS_State", signal)) for signal in ("LKAS_Dash_State", "LKAS_ACTIVE"))
@@ -292,6 +338,7 @@ class WrxMadsInterface(CarInterface):
     for addr, data, bus in result[1]:
       if addr == 0x124 and bus == CanBus.main:
         issued = bool(data[1] & 0x10)
+        self._sent = data
         if issued and self.CC.standby and self.restart == Restart.WAIT:
           self.restart = Restart.REQUESTED
         if not issued:
