@@ -181,6 +181,83 @@ class TestWrxDrive(WrxMadsFixture):
           self.check(False)
           self.assertFalse(self.safety.safety_controls_allowed_mads())
 
+  def direction(self, *states):
+    self.rx("WRX_Direction", 1, **{f"State_{i}": v for i, v in enumerate(states, 1)})
+
+  def first_roll(self, *states, moving=True):
+    self.rolling()
+    if not moving:
+      self.wheels(0)
+      self.assertFalse(self.request())
+      self.assertTrue(self.request(False))
+    self.direction(*states)
+
+  def test_startup_dropout_pauses_once(self):
+    # Recorded on the first roll after startup, 2 to 3 mph, for one report.
+    self.first_roll(0, 1, 1, 1)
+    self.check(False)
+    self.assertEqual(self.safety.safety_controls_allowed_mads(), libsafety_py.WRX_CONTINUITY)
+    self.direction(1, 1, 1, 1)
+    # Resuming is a new start. It needs a command near the wheel and no brake.
+    self.rx("Brake_Status", 1, Brake=1)
+    self.check(False)
+    self.rx("Brake_Status", 1, Brake=0)
+    self.assertFalse(self.request(True, 6))
+    self.check(True, coasting=True)
+    # The exception cannot be used again until the next startup.
+    self.direction(0, 1, 1, 1)
+    self.check(False)
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+    self.direction(1, 1, 1, 1)
+    self.check(False)
+
+  def test_dropout_must_end_forward(self):
+    for states in ((0, 1, 1, 1), (3, 3, 3, 3), (3, 1, 1, 1), (2, 1, 1, 1), (0, 3, 3, 3)):
+      with self.subTest(states=states):
+        self.first_roll(0, 1, 1, 1)
+        self.direction(*states)
+        self.check(False)
+        self.assertFalse(self.safety.safety_controls_allowed_mads())
+
+  def test_dropout_while_not_steering(self):
+    # Either never started, or interrupted by speed with no inactive command yet.
+    for interrupted in (False, True):
+      with self.subTest(interrupted=interrupted):
+        self.rolling(request=interrupted)
+        if interrupted:
+          self.wheels(18)
+          self.wheels(30)
+        self.direction(0, 1, 1, 1)
+        self.check(False)
+        self.direction(1, 1, 1, 1)
+        self.check(True)
+
+  def test_missing_report_after_a_dropout_withdraws(self):
+    self.first_roll(0, 1, 1, 1)
+    self.time_us += 150_001
+    self.safety.set_timer(self.time_us)
+    self.check(False)
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+
+  def test_only_the_recorded_dropout_is_excused(self):
+    for states in ((1, 0, 1, 1), (1, 1, 0, 1), (1, 1, 1, 0), (2, 1, 1, 1), (0, 0, 1, 1), (0, 3, 3, 3), (0, 1, 1, 3), (0, 0, 0, 0)):
+      with self.subTest(states=states):
+        self.first_roll(*states)
+        self.check(False)
+        self.assertFalse(self.safety.safety_controls_allowed_mads())
+    self.first_roll(0, 1, 1, 1, moving=False)
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+
+  def test_dropout_does_not_excuse_other_faults(self):
+    for name, bus, values in (("BodyInfo", 0, {"WRX_Reverse": 1}), ("ES_LKAS_ANGLE", 2, {"LKAS_Request": 1}),
+                              ("WRX_Cruise_Status", 1, {"Cruise_On": 0}), ("Cruise_Status", 1, {"WRX_Gear_Indicator": 7})):
+      with self.subTest(name=name):
+        self.first_roll(0, 1, 1, 1)
+        self.rx(name, bus, **values)
+        self.direction(1, 1, 1, 1)
+        self.check(False)
+        self.assertFalse(self.safety.safety_controls_allowed_mads())
+
   def test_unknown_gear_code_and_stopped_engine_revoke(self):
     for name, bus, values in (("Cruise_Status", 1, {"WRX_Gear_Indicator": 7, "Clutch_Depressed": 1}), ("Throttle", 0, {"Neutral": 1})):
       with self.subTest(name=name):

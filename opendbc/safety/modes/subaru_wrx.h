@@ -183,6 +183,34 @@ static bool wrx_driver_override(void) {
   return override;
 }
 
+static bool wrx_forward(void) {
+  bool forward = !safety.wrx_direction_ambiguous;
+#ifdef WRX_MADS_CONTINUITY
+  forward = forward && (safety.wrx_dropout != WRX_DROPOUT_ACTIVE);
+#endif
+  return forward;
+}
+
+#ifdef WRX_MADS_CONTINUITY
+// The first roll after startup can include one report with a single wheel
+// blank. It pauses steering but keeps the session, once per startup. The next
+// report must read forward. Any other blank wheel is still a hard inhibit.
+static bool wrx_direction_dropout(uint32_t direction) {
+  const bool dropout = (direction == 0x04040400U) && safety.vehicle_moving && (safety.wrx_dropout == WRX_DROPOUT_UNUSED);
+  if (dropout) {
+    safety.wrx_dropout = WRX_DROPOUT_ACTIVE;
+    // Resuming is a first request, as after a speed interruption.
+    safety.wrx_interrupted = safety.wrx_interrupted || safety.wrx_request_prev;
+    safety.wrx_request_prev = false;
+  } else if (safety.wrx_dropout == WRX_DROPOUT_ACTIVE) {
+    safety.wrx_dropout = WRX_DROPOUT_USED;
+  } else {
+    // Not in a dropout.
+  }
+  return dropout;
+}
+#endif
+
 // Retain only a previously authorized, already inactive session below the
 // steering hold speed. Ready is never an engagement edge. Bound the entire
 // wait by the host's 200-tick mismatch interval, including camera clearance.
@@ -191,7 +219,7 @@ static bool wrx_can_wait_for_lkas(void) {
          safety.controls_allowed_lateral && safety.heartbeat_engaged_mads && !safety.controls_allowed &&
          !safety.wrx_cancel && !safety.wrx_cruise.acc && !safety.wrx_request_prev && !safety.wrx_interrupted &&
          !wrx_driver_override() && !safety.wrx_override_pending && !safety.brake_pressed &&
-         !safety.wrx_direction_ambiguous && safety.wrx_gear && !safety.wrx_neutral && !safety.wrx_clutch &&
+         wrx_forward() && safety.wrx_gear && !safety.wrx_neutral && !safety.wrx_clutch &&
          safety.vehicle_moving && (vehicle_speed_ms(safety.vehicle_speed.values[0]) < (16.0f * 0.44704f)) &&
          (safety_get_ts_elapsed(safety_ts, safety.wrx_lkas_ready_ts) < 2000000U);
 }
@@ -240,6 +268,11 @@ static void wrx_update_inhibits(const CANPacket_t *msg, bool waiting) {
     // Each two-bit field must be 1 or 3. Any 0 or 2 is a hard inhibit.
     inhibit = (direction & 0x04040404U) != 0x04040404U;
     safety.wrx_direction_ambiguous = !inhibit && (direction != 0x04040404U);
+#ifdef WRX_MADS_CONTINUITY
+    if (wrx_direction_dropout(direction)) {
+      inhibit = false;
+    }
+#endif
   } else if (msg->addr == 0x3ACU) {
     inhibit = GET_BIT(msg, 52U);
   } else if (msg->addr == 0x228U) {
@@ -285,7 +318,7 @@ static void wrx_update_cruise(const CANPacket_t *msg) {
     const WrxCruiseMonitor *c = &safety.wrx_cruise;
     if (!c->previous_valid || ((msg->addr == 0x22CU) && !c->main_on)) {
       safety.wrx_main_qualified = false;
-    } else if ((edge == WRX_MAIN_ON_RELEASE) && !safety.wrx_direction_ambiguous && !safety.brake_pressed && !wrx_driver_override()) {
+    } else if ((edge == WRX_MAIN_ON_RELEASE) && wrx_forward() && !safety.brake_pressed && !wrx_driver_override()) {
       safety.wrx_main_qualified = true;
     } else {
       // Only a new, fully observed main-on release may start a session.
@@ -406,7 +439,7 @@ static bool wrx_lateral_allowed(void) {
     // Revoke even if the first indication of a fault is at TX.
     wrx_revoke();
   } else if (wrx_driver_override() || safety.wrx_override_pending || (safety.wrx_inhibits != 0U) ||
-             (safety.wrx_lkas_hold != WRX_LKAS_CLEAR) || safety.wrx_direction_ambiguous || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
+             (safety.wrx_lkas_hold != WRX_LKAS_CLEAR) || !wrx_forward() || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
     // Suppress this request without cancelling cruise on a driver override.
   } else if (safety.wrx_cruise.acc) {
     allowed = safety.controls_allowed;

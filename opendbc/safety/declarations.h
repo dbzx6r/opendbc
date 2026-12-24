@@ -292,6 +292,12 @@ typedef enum {
 
 typedef enum {HONDA_NIDEC, HONDA_BOSCH} HondaHw;
 
+typedef enum __attribute__((packed)) {
+  WRX_DROPOUT_UNUSED,
+  WRX_DROPOUT_ACTIVE,
+  WRX_DROPOUT_USED,
+} WrxDropout;
+
 typedef enum {
   WRX_LKAS_CLEAR,
   WRX_LKAS_READY,
@@ -405,6 +411,7 @@ typedef struct {
   bool wrx_gear;
   bool wrx_neutral;
   bool wrx_direction_ambiguous;
+  WrxDropout wrx_dropout;
   WrxRestart wrx_restart;
   uint32_t wrx_inhibits;
   WrxLkasHold wrx_lkas_hold;
