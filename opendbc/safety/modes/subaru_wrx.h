@@ -13,9 +13,10 @@ static uint32_t subaru_compute_checksum(const CANPacket_t *msg);
 
 // Independent steering limits. ACC has its own.
 #ifdef WRX_MADS_CONTINUITY
-#define WRX_ENTRY_SPEED (10.0f * 0.44704f)
-#define WRX_HOLD_SPEED (3.0f * 0.44704f)
-#define WRX_RESTART_SPEED WRX_HOLD_SPEED
+// sunnypilot's own limit, in m/s. It starts, holds and restarts steering. Every
+// wheel must also report forward. On recorded drives that report was already
+// correct in the first moving sample of every roll from rest.
+#define WRX_ENTRY_SPEED 0.3f
 #else
 #define WRX_ENTRY_SPEED (20.0f * 0.44704f)
 #define WRX_HOLD_SPEED (16.0f * 0.44704f)
@@ -196,25 +197,20 @@ static bool wrx_can_wait_for_lkas(void) {
 }
 
 static bool wrx_independent_motion(void) {
-  bool holding = safety.wrx_request_prev;
-#ifdef WRX_MADS_CONTINUITY
-  // A previous request can belong to ACC or predate loss of the MADS heartbeat.
-  holding = holding && (safety.wrx_restart != WRX_RESTART_WAIT);
-#endif
-  float min_speed = holding ? WRX_HOLD_SPEED : WRX_ENTRY_SPEED;
-#ifdef WRX_RESTART_ENABLED
-  if (safety.wrx_restart == WRX_RESTART_LAUNCH) {
-    min_speed = WRX_RESTART_SPEED;
-  }
-#endif
-  const bool moving = vehicle_speed_ms(safety.vehicle_speed.values[0]) >= min_speed;
+  const float speed = vehicle_speed_ms(safety.vehicle_speed.values[0]);
 #ifdef WRX_MADS_CONTINUITY
   // Rolling forward counts as Drive, like sunnypilot's manual cars. The clutch,
   // neutral and gear readings do not matter. Reverse, unknown gears and any
   // wheel that does not report forward already block steering before this.
-  return moving;
+  return speed >= WRX_ENTRY_SPEED;
 #else
-  return wrx_in_gear() && moving;
+  float min_speed = safety.wrx_request_prev ? WRX_HOLD_SPEED : WRX_ENTRY_SPEED;
+#ifdef WRX_RESTART_REPLAY
+  if (safety.wrx_restart == WRX_RESTART_LAUNCH) {
+    min_speed = WRX_RESTART_SPEED;
+  }
+#endif
+  return wrx_in_gear() && (speed >= min_speed);
 #endif
 }
 
@@ -327,6 +323,9 @@ static void wrx_update_motion(const CANPacket_t *msg) {
     }
     safety.m_mads_state.controls_requested_lateral = false;
   }
+#ifdef WRX_MADS_CONTINUITY
+  SAFETY_UNUSED(msg);
+#else
   // Each safety copy observes accepted requests and motion independently.
   // The restart state alone cannot authorize a steering command.
   if (!main_on || !safety.controls_allowed_lateral || !safety.heartbeat_engaged_mads ||
@@ -334,12 +333,8 @@ static void wrx_update_motion(const CANPacket_t *msg) {
       (safety.wrx_lkas_hold != WRX_LKAS_CLEAR)) {
     safety.wrx_restart = WRX_RESTART_WAIT;
   } else if (msg->addr == MSG_SUBARU_Wheel_Speeds) {
-    bool rolling = (safety.wrx_restart == WRX_RESTART_CREEP) || (safety.wrx_restart == WRX_RESTART_LAUNCH);
+    const bool rolling = (safety.wrx_restart == WRX_RESTART_CREEP) || (safety.wrx_restart == WRX_RESTART_LAUNCH);
     const float speed = vehicle_speed_ms(safety.vehicle_speed.values[0]);
-#ifdef WRX_MADS_CONTINUITY
-    // Rolling below the hold speed counts as a stop. It has the same limits.
-    rolling = rolling || ((safety.wrx_restart == WRX_RESTART_MOVING) && (speed < WRX_HOLD_SPEED));
-#endif
     if (safety.vehicle_moving) {
       if ((safety.wrx_restart == WRX_RESTART_REQUESTED) && safety.wrx_request_prev) {
         safety.wrx_restart = safety.wrx_override_pending ? WRX_RESTART_WAIT : WRX_RESTART_MOVING;
@@ -364,6 +359,7 @@ static void wrx_update_motion(const CANPacket_t *msg) {
   } else {
     // Only a wheel report may advance the restart history.
   }
+#endif
   // A speed or driveline interruption can begin and end between host
   // commands. Treat resumption as a first request, even if the host missed
   // the interruption. Preserve the last active indication for driver override

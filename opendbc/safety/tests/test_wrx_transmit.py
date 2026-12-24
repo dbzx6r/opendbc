@@ -5,8 +5,8 @@ from opendbc.safety.tests.test_subaru import WrxMadsFixture
 
 
 class TestWrxTransmit(WrxMadsFixture):
-  # Equal wheel codes bracketing the selected restart speed (3 or 5 mph).
-  restart_code = 85 if libsafety_py.WRX_CONTINUITY else 142
+  # First wheel code at the selected restart speed (0.3 m/s or 5 mph).
+  restart_code = 19 if libsafety_py.WRX_CONTINUITY else 142
 
   def active(self, brake_mode=0):
     self.start(mode=ALT.ENABLE_MADS | brake_mode)
@@ -34,7 +34,7 @@ class TestWrxTransmit(WrxMadsFixture):
         self.cycle(moving=True, speed_kph=(self.restart_code - 1) * 0.057)
         self.assertFalse(self.request())
         self.cycle(moving=True, speed_kph=self.restart_code * 0.057)
-        # The development application also counts the roll below 3 mph as a stop.
+        # The development application has one speed for every start.
         self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY or (libsafety_py.WRX_RESTART_REPLAY and (clutch or neutral)))
         self.cycle(moving=True, speed_kph=33)
         self.assertTrue(self.request())
@@ -53,9 +53,9 @@ class TestWrxTransmit(WrxMadsFixture):
     for bsd in (True, False):
       with self.subTest(bsd=bsd):
         self.slow_session(bsd)
-        # Adjacent raw codes straddle 10 mph, then 3 mph.
-        for code, allowed in ((282, False), (283, True), (282, True), (142, True), (85, True),
-                              (84, False), (85, True), (282, True), (283, True)):
+        # Adjacent raw codes straddle 0.3 m/s, the only limit.
+        for code, allowed in ((1, False), (18, False), (19, True), (84, True), (283, True), (19, True),
+                              (18, False), (19, True)):
           self.cycle(moving=True, speed_kph=code * 0.057)
           expected = allowed and libsafety_py.WRX_CONTINUITY
           self.assertEqual(self.request(), expected, code)
@@ -81,7 +81,7 @@ class TestWrxTransmit(WrxMadsFixture):
         elif reason == "rejection":
           self.assertFalse(self.request(True, 6))
         elif reason == "speed":
-          self.cycle(moving=True, speed_kph=84 * 0.057)
+          self.cycle(moving=True, speed_kph=18 * 0.057)
         elif reason == "override":
           self.rx("Steering_Torque", 0, Steer_Torque_Sensor=libsafety_py.WRX_OVERRIDE_TORQUE)
           self.rx("Steering_Torque", 0)
@@ -89,11 +89,12 @@ class TestWrxTransmit(WrxMadsFixture):
           self.assertTrue(self.request(False))
         self.cycle(moving=True, speed_kph=10, brake=reason == "brake")
         self.assertFalse(self.safety.get_controls_allowed())
-        # Only a near-stop lets steering return below 10 mph, as a new start.
-        near_stop = reason == "speed" and libsafety_py.WRX_CONTINUITY
-        self.assertEqual(self.request(), near_stop)
+        # Below the legacy hold speed, only the development application may
+        # continue or start again. An override still needs an inactive command
+        # first, and the brake still cannot start steering.
+        self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY and reason not in ("override", "brake"))
         self.assertTrue(self.request(False))
-        self.assertEqual(self.request(), near_stop)
+        self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY and reason != "brake")
 
   def test_heartbeat_gap_requires_fresh_handback(self):
     for event in ("brake", "measured", "valid"):
@@ -129,8 +130,9 @@ class TestWrxTransmit(WrxMadsFixture):
     self.cycle(moving=True, speed_kph=85 * 0.057, brake=True)
     self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
     self.assertTrue(self.request(False))
-    self.cycle(moving=True, speed_kph=85 * 0.057)
     self.assertFalse(self.request())
+    self.cycle(moving=True, speed_kph=85 * 0.057)
+    self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
 
   def test_no_inactive_command_before_restart(self):
     # A stationary sample breaks physical continuity even if no inactive
@@ -168,7 +170,7 @@ class TestWrxTransmit(WrxMadsFixture):
       with self.subTest(event=event):
         self.active()
         self.cycle(moving=True)
-        self.cycle(moving=True, speed_kph=84 * 0.057)
+        self.cycle(moving=True, speed_kph=18 * 0.057)
         for state in (self.safety.safety_a.state, self.safety.safety_b.state):
           self.assertFalse(state.wrx_request_prev)
           self.assertTrue(state.wrx_interrupted)
@@ -243,7 +245,9 @@ class TestWrxTransmit(WrxMadsFixture):
         self.rx(trailing[0], 1, **trailing[1])
         self.assertTrue(self.request(False))
         self.cycle(main=main, moving=True, speed_kph=142 * 0.057)
-        self.assertFalse(self.request(True, 1))  # Releasing the button cannot restore the launch.
+        # Releasing the button cannot restore the launch. The development
+        # application makes a new start instead, while main stays on.
+        self.assertEqual(self.request(True, 1), main and libsafety_py.WRX_CONTINUITY)
 
   def test_second_stop_requires_its_own_confirmation(self):
     for speed in (1, 12):
@@ -257,7 +261,7 @@ class TestWrxTransmit(WrxMadsFixture):
           self.stopped(clutch=clutch)
           self.cycle(moving=True, speed_kph=12)
           self.assertTrue(self.safety.safety_controls_allowed_mads())
-          self.assertEqual(self.request(), libsafety_py.WRX_RESTART_REPLAY and clutch)
+          self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY or (libsafety_py.WRX_RESTART_REPLAY and clutch))
 
   def test_restart_cannot_borrow_a_previous_grant(self):
     for loss in ("withdrawal", "heartbeat_gap", "missing_heartbeat", "acc", "cancel"):
@@ -281,7 +285,8 @@ class TestWrxTransmit(WrxMadsFixture):
         self.stopped()
         self.cycle(moving=True, speed_kph=12)
         self.assertTrue(self.safety.safety_controls_allowed_mads())
-        self.assertFalse(self.request())
+        # The development application needs no history, only forward motion.
+        self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
 
   def test_override_before_moving_sample(self):
     self.active()
@@ -296,7 +301,7 @@ class TestWrxTransmit(WrxMadsFixture):
     self.assertTrue(self.request(False))
     self.stopped()
     self.cycle(moving=True, speed_kph=12)
-    self.assertFalse(self.request())
+    self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
 
   def test_tick_revokes_stale_grant(self):
     self.active()

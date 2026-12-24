@@ -11,9 +11,6 @@
 #error Invalid WRX continuity configuration
 #endif
 #endif
-#if defined(WRX_RESTART_REPLAY) || defined(WRX_MADS_CONTINUITY)
-#define WRX_RESTART_ENABLED
-#endif
 
 #include "opendbc/safety/can.h"
 #include "opendbc/safety/sunnypilot/mads_declarations.h"

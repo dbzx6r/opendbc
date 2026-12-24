@@ -558,9 +558,9 @@ class TestWrxMadsStop(WrxMadsFixture):
         self.assertFalse(self.safety.safety_controls_allowed_mads())
         self.rx("ES_LKAS_ANGLE", 2)
         self.assertTrue(self.safety.safety_controls_allowed_mads())
-        self.assertFalse(self.request())
+        self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
         self.cycle(moving=True, speed_kph=15)
-        self.assertFalse(self.request())
+        self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
         self.cycle(moving=True, speed_kph=29)
         self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
         self.cycle(moving=True, speed_kph=33)
@@ -737,7 +737,7 @@ class TestWrxMadsStop(WrxMadsFixture):
     for bsd in (True, False):
       with self.subTest(bsd=bsd):
         self.stop(bsd=bsd)
-        for stop in range(5):
+        for _ in range(5):
           # At rest the direction bits can remain mixed through multiple
           # clutch releases. Neutral is a separate switch on the throttle frame.
           for clutch in (True, False, True, False, True):
@@ -748,12 +748,10 @@ class TestWrxMadsStop(WrxMadsFixture):
           self.cycle(direction=(1, 1, 3, 1))
           self.cycle()
           self.assertFalse(self.request())
-          # In the continuity profile the previous 29 km/h request was
-          # accepted and followed by movement. Later stops can qualify.
-          self.cycle(moving=True, speed_kph=4)
+          self.cycle(moving=True, speed_kph=1)
           self.assertFalse(self.request())
-          self.cycle(moving=True, speed_kph=15)
-          self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY and stop > 0)
+          self.cycle(moving=True, speed_kph=4)
+          self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
           self.cycle(moving=True, speed_kph=29)
           self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY)
           self.cycle(moving=True)
@@ -785,10 +783,10 @@ class TestWrxMadsStop(WrxMadsFixture):
     self.stop()
     self.cycle()
     # Forward gear alone after a stop cannot use the lower hold threshold.
-    for speed in (8, 15, 29, 32):
+    for speed in (1, 8, 15, 29, 32):
       self.cycle(moving=True, speed_kph=speed)
       self.assertTrue(self.safety.safety_controls_allowed_mads())
-      self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY and speed in (29, 32))
+      self.assertEqual(self.request(), libsafety_py.WRX_CONTINUITY and speed != 1)
       self.assertTrue(self.request(False))
     self.cycle(moving=True, speed_kph=33)
     self.assertTrue(self.request())

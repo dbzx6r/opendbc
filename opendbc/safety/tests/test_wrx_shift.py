@@ -50,7 +50,7 @@ class TestWrxDrive(WrxMadsFixture):
         steps = [lambda: self.rx("Brake_Status", 1, Brake=1), lambda: self.driveline(0, True)]
         for step in steps if brake_first else reversed(steps):
           step()
-        for speed_kph in (110, 50, 17, 16, 5):
+        for speed_kph in (110, 50, 17, 16, 5, 1.1):
           for state in COASTING:
             self.cycle(moving=True, speed_kph=speed_kph, brake=True)
             self.driveline(*state)
@@ -83,34 +83,48 @@ class TestWrxDrive(WrxMadsFixture):
       with self.subTest(state=state):
         self.rolling()
         self.driveline(*state)
-        self.wheels(85)
+        self.wheels(19)
         self.check(True)
-        self.wheels(84)
+        self.wheels(18)
         self.check(False)
         self.assertTrue(self.request(False))
-        # A near-stop counts as a stop, so steering can return at 3 mph.
-        for raw, allowed in ((1, False), (84, False), (85, True), (282, True)):
+        for raw, allowed in ((1, False), (18, False), (19, True), (282, True)):
           self.wheels(raw)
           self.check(allowed)
 
-  def test_near_stop_needs_prior_steering(self):
+  def test_first_start_needs_no_prior_steering(self):
+    # A session that has never steered starts at the same speed as any other.
     self.rolling(request=False)
-    for raw, allowed in ((600, True), (84, False), (85, False), (282, False), (283, True)):
+    for raw, allowed in ((0, False), (18, False), (19, True)):
       self.wheels(raw)
-      if raw != 600:
-        self.check(allowed)
+      self.check(allowed)
 
-  def test_interruption_above_the_floor_still_needs_entry_speed(self):
-    self.rolling()
-    self.wheels(200)
-    self.assertTrue(self.request(False))
-    self.check(False)
-    self.wheels(283)
-    self.check(True)
+  def test_steering_returns_at_once_after_an_interruption(self):
+    for raw in (19, 84, 200, 283):
+      with self.subTest(raw=raw):
+        self.rolling()
+        self.wheels(raw)
+        self.assertTrue(self.request(False))
+        self.check(True)
+
+  def test_rollback_from_rest_never_steers(self):
+    # Even if the direction report were late, it only matters from raw 19.
+    for state in COASTING:
+      with self.subTest(state=state):
+        self.rolling()
+        self.driveline(*state)
+        for raw in (0, 12, 18):
+          self.wheels(raw)
+          self.check(False)
+          self.assertTrue(self.request(False))
+        self.rx("WRX_Direction", 1, State_1=3, State_2=3, State_3=3, State_4=3)
+        for raw in (18, 19, 85):
+          self.wheels(raw)
+          self.check(False)
 
   def test_brake_cannot_start_steering_after_a_near_stop(self):
     self.rolling()
-    self.wheels(84)
+    self.wheels(18)
     self.assertTrue(self.request(False))
     self.rx("Brake_Status", 1, Brake=1)
     self.wheels(142)
@@ -118,12 +132,12 @@ class TestWrxDrive(WrxMadsFixture):
     self.rx("Brake_Status", 1, Brake=0)
     self.check(True)
 
-  def test_near_stop_history_is_lost_with_the_session(self):
+  def test_near_stop_cannot_restore_a_lost_session(self):
     for name, bus, fields in (("WRX_Cruise_Status", 1, {"Cruise_On": 0}), ("WRX_Direction", 1, dict.fromkeys(("State_1", "State_2", "State_3", "State_4"), 3)),
                               ("BodyInfo", 0, {"WRX_Reverse": 1})):
       with self.subTest(name=name):
         self.rolling()
-        self.wheels(84)
+        self.wheels(18)
         self.assertTrue(self.request(False))
         self.rx(name, bus, **fields)
         self.wheels(142)
@@ -135,7 +149,7 @@ class TestWrxDrive(WrxMadsFixture):
       with self.subTest(angle=angle):
         self.rolling()
         self.driveline(0, True)
-        self.wheels(84)
+        self.wheels(18)
         self.wheels(200)
         self.rx("Steering_2", 0, Steering_Angle=angle)
         self.check(allowed)
@@ -145,7 +159,7 @@ class TestWrxDrive(WrxMadsFixture):
     self.driveline(0, True)
     self.wheels(0)
     self.assertTrue(self.request(False))
-    for raw, allowed in ((84, False), (85, True), (142, True), (600, True)):
+    for raw, allowed in ((18, False), (19, True), (142, True), (600, True)):
       self.wheels(raw)
       self.check(allowed)
 
