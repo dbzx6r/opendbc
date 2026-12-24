@@ -7,12 +7,9 @@
 // Only the opt-in WRX development application has both policies on hardware.
 // A normal board build and the test-only link guards remain separate.
 #ifdef WRX_MADS_CONTINUITY
-#if !defined(ALLOW_DEBUG) || !defined(WRX_MADS_VALIDATION) || defined(WRX_SHIFT_REPLAY) || defined(WRX_RESTART_REPLAY)
+#if !defined(ALLOW_DEBUG) || !defined(WRX_MADS_VALIDATION) || defined(WRX_RESTART_REPLAY)
 #error Invalid WRX continuity configuration
 #endif
-#endif
-#if defined(WRX_SHIFT_REPLAY) || defined(WRX_MADS_CONTINUITY)
-#define WRX_SHIFT_ENABLED
 #endif
 #if defined(WRX_RESTART_REPLAY) || defined(WRX_MADS_CONTINUITY)
 #define WRX_RESTART_ENABLED
@@ -313,17 +310,6 @@ typedef enum __attribute__((packed)) {
   WRX_RESTART_CREEP,
 } WrxRestart;
 
-#if defined(WRX_SHIFT_ENABLED) || defined(WRX_SHIFT_TEST_LAYOUT)
-typedef enum __attribute__((packed)) {
-  WRX_SHIFT_IDLE,
-  WRX_SHIFT_ARMED,
-  WRX_SHIFT_HELD,
-  WRX_SHIFT_NEUTRAL,
-  WRX_SHIFT_SECOND,
-  WRX_SHIFT_RELEASE,
-} WrxShift;
-#endif
-
 // for safety modes with curvature steering control
 typedef struct {
   int desired_last;
@@ -423,14 +409,6 @@ typedef struct {
   bool wrx_neutral;
   bool wrx_direction_ambiguous;
   WrxRestart wrx_restart;
-#if defined(WRX_SHIFT_ENABLED) || defined(WRX_SHIFT_TEST_LAYOUT)
-  WrxShift wrx_shift;
-  uint32_t wrx_shift_start_ts;
-  uint32_t wrx_shift_request_ts;
-  uint32_t wrx_shift_release_ts;
-  bool wrx_shift_saw_neutral;
-  bool wrx_shift_inactive;
-#endif
   uint32_t wrx_inhibits;
   WrxLkasHold wrx_lkas_hold;
   uint32_t wrx_lkas_ready_ts;

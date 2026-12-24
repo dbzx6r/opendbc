@@ -210,10 +210,10 @@ struct CarState {
 
   # gear
   gearShifter @14 :GearShifter;
-  wrxStandbyDrive @62 :Bool;  # WRX 6MT forward gear confirmed independently of ACC
-  wrxStandbyShift @63 :Bool;  # Continuing an independently authorized rolling shift
-  wrxShiftRelease @64 :Bool;  # Neutral cleared, bounded wait for the gear indicator
-  wrxShiftPause @65 :Bool;    # Intermediate neutral release, no steering
+  wrxStandbyDrive @62 :Bool;  # WRX 6MT rolling forward, treated as Drive by MADS independently of ACC
+  wrxStandbyShift @63 :Bool;  # Unused. Only in logs up to Panda firmware C5
+  wrxShiftRelease @64 :Bool;  # Unused, as above
+  wrxShiftPause @65 :Bool;    # Unused, as above
 
   # button presses
   buttonEvents @11 :List(ButtonEvent);

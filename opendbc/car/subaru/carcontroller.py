@@ -7,7 +7,7 @@ from opendbc.car.lateral import (apply_driver_steer_torque_limits, apply_steer_a
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.subaru import subarucan
 from opendbc.car.subaru.values import (CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags,
-                                       wrx_driveline_decoded, wrx_mads_shift, wrx_shift_in_progress)
+                                       wrx_driveline_decoded, wrx_shift_in_progress)
 from opendbc.car.vehicle_model import VehicleModel
 
 # FIXME: These limits aren't exact. The real limit is more than likely over a larger time period and
@@ -67,10 +67,9 @@ class CarController(CarControllerBase):
       # Stop requests on the first steering frame even if controls still
       # carries latActive from the previous cycle.
       forward = CS.out.gearShifter == structs.CarState.GearShifter.drive and not CS.out.carNotReady
-      # The independent shift may include a short wait for the gear
-      # indicator. Neither path steers with the clutch up in neutral.
-      shifting = ((CS.out.carNotReady and wrx_shift_in_progress(CS.out)) or
-                  (CC.wrxMadsMonoTime != 0 and wrx_mads_shift(CS.out)))
+      # ACC continues through a shift, but not with the clutch up in neutral.
+      # MADS reports Drive whenever the car rolls forward.
+      shifting = CS.out.carNotReady and wrx_shift_in_progress(CS.out)
       lat_active = (lat_active and (forward or shifting) and
                     self._wrx_cruise_allowed(CS.out, CC) and
                     not CS.out.accFaulted and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent and

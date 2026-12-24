@@ -459,9 +459,6 @@ void safety_heartbeat(bool engaged) {
 }
 
 static void wrx_withdraw_heartbeat(SafetyState *state) {
-#ifdef WRX_SHIFT_ENABLED
-  state->wrx_shift = WRX_SHIFT_IDLE;
-#endif
   state->wrx_restart = WRX_RESTART_WAIT;
   // A second heartbeat can precede both the next wheel report and inactive
   // TX. Require fresh angle and brake checks even above entry speed.

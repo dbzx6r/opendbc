@@ -248,14 +248,6 @@ def wrx_driveline_decoded(CP) -> bool:
           (CP.carFingerprint == CAR.SUBARU_WRX_2026 and any(c.safetyParam in WRX_MADS_PARAMS for c in CP.safetyConfigs)))
 
 
-def wrx_mads_shift(cs: CarState) -> bool:
-  # Separate from confirmed drive. Only a qualifying independent shift can raise this flag.
-  phase = (not cs.carNotReady and cs.gearShifter == CarState.GearShifter.unknown) if cs.wrxShiftRelease else cs.carNotReady
-  return (cs.wrxStandbyShift and phase and not cs.wrxShiftPause and not cs.wrxStandbyDrive and not cs.blockPcmEnable and
-          not cs.cruiseState.enabled and cs.cruiseState.wrxMainQualified and not cs.brakePressed and not cs.standstill and
-          cs.gearShifter in (CarState.GearShifter.neutral, CarState.GearShifter.unknown))
-
-
 def wrx_shift_in_progress(cs: CarState) -> bool:
   # Only for the decoded driveline interface, which sets blockPcmEnable on expired or
   # invalid shifts. Keep neutral and clutch observations visible in CarState.

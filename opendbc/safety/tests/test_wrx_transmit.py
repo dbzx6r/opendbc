@@ -361,9 +361,11 @@ class TestWrxTransmit(WrxMadsFixture):
     for name, bus, fields in (
       ("Steering_Torque", 0, {"Steer_Torque_Sensor": libsafety_py.WRX_OVERRIDE_TORQUE}),
       ("ES_DashStatus", 2, {"Cruise_On": 1, "Display_Own_Car": 0}),
-      ("Throttle", 0, {"Engine_RPM": 1000, "Neutral": 1}),
-      ("Cruise_Status", 1, {"WRX_Gear_Indicator": 0}),
-      ("Cruise_Status", 1, {"WRX_Gear_Indicator": 2, "Clutch_Depressed": 1}),
+      # The development application steers through these while rolling forward.
+      *(() if libsafety_py.WRX_CONTINUITY else (
+        ("Throttle", 0, {"Engine_RPM": 1000, "Neutral": 1}),
+        ("Cruise_Status", 1, {"WRX_Gear_Indicator": 0}),
+        ("Cruise_Status", 1, {"WRX_Gear_Indicator": 2, "Clutch_Depressed": 1}))),
     ):
       with self.subTest(message=name, fields=fields):
         self.active()

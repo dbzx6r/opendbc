@@ -19,7 +19,6 @@ uint32_t microsecond_timer_get(void) {
 }
 
 // CFFI can load both test libraries in one process and needs one struct layout.
-#define WRX_SHIFT_TEST_LAYOUT
 #include "opendbc/safety/can.h"
 #include "opendbc/safety/safety.h"
 #include "opendbc/safety/ignition.h"
@@ -28,10 +27,6 @@ uint32_t microsecond_timer_get(void) {
 
 #ifdef WRX_RESTART_REPLAY
 void wrx_replay_only(void) {}
-#endif
-
-#ifdef WRX_SHIFT_REPLAY
-void wrx_shift_replay_only(void) {}
 #endif
 
 bool wrx_mads_init(int mode, bool bsd) {

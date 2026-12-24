@@ -492,7 +492,8 @@ class TestWrxTouch(WrxMadsFixture):
     self.assertTrue(self.request(False))
     self.assertTrue(self.request())
 
-  def test_touch_needs_confirmed_gear(self):
+  def test_touch_follows_the_drive_rule(self):
+    # Shifts under ACC keep the first-sample withdrawal.
     for name, bus, values in (("Cruise_Status", 1, {"WRX_Gear_Indicator": 2, "Clutch_Depressed": 1}),
                               ("Cruise_Status", 1, {"WRX_Gear_Indicator": 0}),
                               ("Throttle", 0, {"Engine_RPM": 1200, "Neutral": 1})):
@@ -501,7 +502,7 @@ class TestWrxTouch(WrxMadsFixture):
           self.steering(acc=acc)
           self.torque(81)
           self.rx(name, bus, **values)
-          self.check(False)
+          self.check(libsafety_py.WRX_CONTINUITY and not acc)
 
   def test_touch_during_acc(self):
     self.steering(acc=True)
