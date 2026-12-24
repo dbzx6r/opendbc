@@ -7,7 +7,8 @@ from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.subaru.carcontroller import CarController
 from opendbc.car.subaru.carstate import CarState
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
-from opendbc.car.subaru.values import CAR, GLOBAL_ES_ADDR, CanBus, SubaruFlags, SubaruSafetyFlags, wrx_shift_in_progress
+from opendbc.car.subaru.values import (CAR, GLOBAL_ES_ADDR, WRX_CARS, CanBus, SubaruFlags, SubaruSafetyFlags, wrx_driveline_decoded,
+                                       wrx_shift_in_progress)
 from opendbc.car.subaru.wrx_cruise import WrxCruiseSwitch, wrx_standby_drive
 
 
@@ -21,7 +22,8 @@ class CarInterface(CarInterfaceBase):
     self.wrx_shift_start = None
     self.wrx_clutch_release = None
     self.wrx_main_switch = None
-    if (CP.carFingerprint == CAR.SUBARU_WRX_2024 and not CP.passive and not CP.dashcamOnly and not CP.openpilotLongitudinalControl and
+    self.wrx_driveline = wrx_driveline_decoded(CP)
+    if (CP.carFingerprint in WRX_CARS and not CP.passive and not CP.dashcamOnly and not CP.openpilotLongitudinalControl and
         not CP.flags & SubaruFlags.DISABLE_EYESIGHT and CP.steerControlType == structs.CarParams.SteerControlType.angle and
         CP.transmissionType == structs.CarParams.TransmissionType.manual and CP.flags & SubaruFlags.MANUAL and
         CP.fingerprintSource == structs.CarParams.FingerprintSource.fw and not CP.fuzzyFingerprint and
@@ -62,7 +64,7 @@ class CarInterface(CarInterfaceBase):
     # - to find the Cruise_Activated bit from the car
     # - proper panda safety setup (use the correct cruise_activated bit, throttle from Throttle_Hybrid, etc)
     ret.dashcamOnly = bool(ret.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.LKAS_ANGLE | SubaruFlags.HYBRID))
-    if candidate in (CAR.SUBARU_WRX_2024, CAR.SUBARU_WRX_2026):
+    if candidate in WRX_CARS:
       # A partial match or evidence of a CVT cannot identify a recorded manual.
       tcm_present = any(fw.brand == "subaru" and fw.ecu == structs.CarParams.Ecu.transmission for fw in car_fw)
       gear_message_present = any(fingerprint[bus].get(0x48) == 8 for bus in (CanBus.main, CanBus.alt))
@@ -161,7 +163,7 @@ class CarInterface(CarInterfaceBase):
   def update(self, can_packets: list[tuple[int, list[CanData]]]) -> structs.CarState:
     prev = self.CS.out
     ret = super().update(can_packets)
-    if self.CP.carFingerprint == CAR.SUBARU_WRX_2024 and self.CP.transmissionType == structs.CarParams.TransmissionType.manual:
+    if self.wrx_driveline and self.CP.transmissionType == structs.CarParams.TransmissionType.manual:
       gear = structs.CarState.GearShifter
       continuing = prev.cruiseState.enabled and not prev.blockPcmEnable and (prev.gearShifter == gear.drive or wrx_shift_in_progress(prev))
       threshold = (16 if continuing else 20) * CV.MPH_TO_MS

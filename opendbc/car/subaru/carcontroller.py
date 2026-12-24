@@ -6,7 +6,8 @@ from opendbc.car.lateral import (apply_driver_steer_torque_limits, apply_steer_a
                                common_fault_avoidance, get_max_angle_delta_vm)
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.subaru import subarucan
-from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags, wrx_mads_shift, wrx_shift_in_progress
+from opendbc.car.subaru.values import (CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags,
+                                       wrx_driveline_decoded, wrx_mads_shift, wrx_shift_in_progress)
 from opendbc.car.vehicle_model import VehicleModel
 
 # FIXME: These limits aren't exact. The real limit is more than likely over a larger time period and
@@ -37,6 +38,7 @@ class CarController(CarControllerBase):
     self.steer_rate_counter = 0
 
     self.p = CarControllerParams(CP)
+    self.wrx_driveline = wrx_driveline_decoded(CP)
     self.packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
 
     if CP.flags & SubaruFlags.MANUAL:
@@ -49,6 +51,9 @@ class CarController(CarControllerBase):
   def _steer_due(self, lat_active):
     return self.frame % self.p.STEER_STEP == 0
 
+  def _limit_start(self, angle, wheel, cc):
+    return angle
+
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
     hud_control = CC.hudControl
@@ -58,7 +63,7 @@ class CarController(CarControllerBase):
 
     # *** steering ***
     lat_active = CC.latActive
-    if self.CP.carFingerprint == CAR.SUBARU_WRX_2024:
+    if self.wrx_driveline:
       # Stop requests on the first steering frame even if controls still
       # carries latActive from the previous cycle.
       forward = CS.out.gearShifter == structs.CarState.GearShifter.drive and not CS.out.carNotReady
@@ -82,7 +87,7 @@ class CarController(CarControllerBase):
 
     if self._steer_due(lat_active):
       if self.CP.flags & SubaruFlags.MANUAL:
-        apply_angle = self.angle_filter.x
+        apply_angle = self._limit_start(self.angle_filter.x, CS.out.steeringAngleDeg, CC) if lat_active else self.angle_filter.x
         # Use filtered speed to smooth changes in the dynamic angle limit.
         apply_angle = apply_steer_angle_limits_vm(apply_angle, self.apply_angle_last, CS.out.vEgo,
                                                  CS.out.steeringAngleDeg, lat_active, self.p, self.VM)
@@ -92,7 +97,7 @@ class CarController(CarControllerBase):
           limited_angle = rate_limit(apply_angle, self.apply_angle_last, -max_delta, max_delta)
           # At handback the rate limit can put a clipped target back outside the
           # acceleration bound. Also check the wheel has not moved past the first step.
-          if (self.CP.carFingerprint == CAR.SUBARU_WRX_2024 and CC.wrxMadsMonoTime and not self.last_angle_request and
+          if (self.wrx_driveline and CC.wrxMadsMonoTime and not self.last_angle_request and
               (limited_angle != apply_angle or abs(limited_angle - CS.out.steeringAngleDeg) > self.p.ANGLE_LIMITS.MAX_ANGLE_RATE)):
             lat_active = False
             apply_angle = self.angle_filter.x = CS.out.steeringAngleDeg
@@ -169,7 +174,7 @@ class CarController(CarControllerBase):
 
         # The WRX dashboard can update between steering ticks. Clear the
         # indicator immediately, but only light it after an actual request.
-        lkas_enabled = (lat_active and self.last_angle_request) if self.CP.carFingerprint == CAR.SUBARU_WRX_2024 else CC.enabled
+        lkas_enabled = (lat_active and self.last_angle_request) if self.wrx_driveline else CC.enabled
         can_sends.append(subarucan.create_es_lkas_state(self.packer, self.frame // 10, CS.es_lkas_state_msg, lkas_enabled, hud_control.visualAlert,
                                                         hud_control.leftLaneVisible, hud_control.rightLaneVisible,
                                                         hud_control.leftLaneDepart, hud_control.rightLaneDepart))

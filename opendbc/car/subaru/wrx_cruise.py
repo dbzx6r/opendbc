@@ -1,4 +1,4 @@
-"""Observed outcomes of the shared CRUISE switch on the 2024 manual WRX.
+"""Outcomes of the shared CRUISE switch observed on the 2024 manual WRX.
 
 All three messages share a rolling counter on the recorded car. The two
 Cruise_Cancel fields also pulse when turning main on. Track the state

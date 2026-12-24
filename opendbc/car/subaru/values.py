@@ -234,6 +234,18 @@ class CAR(Platforms):
 
 
 WRX_CARS = {CAR.SUBARU_WRX_2024, CAR.SUBARU_WRX_2026}
+WRX_MADS_PARAMS = (0x109, 0x209)
+
+
+def wrx_driveline_decoded(CP) -> bool:
+  """Use the clutch, neutral, gear and direction signals recorded on the 2024 manual.
+
+  The 2026 is assumed to share them, without a recording that confirms it. Only
+  its opt-in independent profile relies on them. Missing or conflicting signals
+  leave that profile without permission. Its ordinary ACC profile is unchanged.
+  """
+  return (CP.carFingerprint == CAR.SUBARU_WRX_2024 or
+          (CP.carFingerprint == CAR.SUBARU_WRX_2026 and any(c.safetyParam in WRX_MADS_PARAMS for c in CP.safetyConfigs)))
 
 
 def wrx_mads_shift(cs: CarState) -> bool:
@@ -245,7 +257,7 @@ def wrx_mads_shift(cs: CarState) -> bool:
 
 
 def wrx_shift_in_progress(cs: CarState) -> bool:
-  # Only for the 2024 interface, which sets blockPcmEnable on expired or
+  # Only for the decoded driveline interface, which sets blockPcmEnable on expired or
   # invalid shifts. Keep neutral and clutch observations visible in CarState.
   return (cs.cruiseState.enabled and not cs.blockPcmEnable and
           (cs.gearShifter == CarState.GearShifter.neutral or (cs.carNotReady and cs.gearShifter == CarState.GearShifter.unknown)))

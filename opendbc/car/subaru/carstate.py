@@ -3,7 +3,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
-from opendbc.car.subaru.values import CAR, DBC, CanBus, SubaruFlags
+from opendbc.car.subaru.values import DBC, CanBus, SubaruFlags, wrx_driveline_decoded
 from opendbc.car import CanSignalRateCalculator
 
 
@@ -14,6 +14,7 @@ class CarState(CarStateBase):
     self.shifter_values = can_define.dv["Transmission"]["Gear"]
 
     self.angle_rate_calulator = CanSignalRateCalculator(50)
+    self.wrx_driveline = wrx_driveline_decoded(CP)
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -56,7 +57,7 @@ class CarState(CarStateBase):
       ret.leftBlindspot = (cp.vl["BSD_RCTA"]["L_ADJACENT"] == 1) or (cp.vl["BSD_RCTA"]["L_APPROACHING"] == 1)
       ret.rightBlindspot = (cp.vl["BSD_RCTA"]["R_ADJACENT"] == 1) or (cp.vl["BSD_RCTA"]["R_APPROACHING"] == 1)
 
-    if self.CP.carFingerprint == CAR.SUBARU_WRX_2024:
+    if self.wrx_driveline:
       # A clear neutral switch cannot tell reverse from a forward gear.
       ret.gearShifter = structs.CarState.GearShifter.unknown
       if self.CP.transmissionType == structs.CarParams.TransmissionType.manual:

@@ -55,6 +55,24 @@ class _WrxMadsController(CarController):
   _steer_phase = 0
   camera_frame = -2
   recovering = False
+  # The rack answers a new request about 80 ms late. A command that is already
+  # far ahead snaps the wheel, and the torque sensor reads that as the driver.
+  # Engineering limits from recorded starts: 0.1 deg per 20 ms command for
+  # 100 ms, then 0.05 deg more each command. This only reduces a command.
+  START_STEP = 0.1
+  START_STEP_GAIN = 0.05
+  START_COMMANDS = 5
+  _commands = 0
+
+  def _limit_start(self, angle, wheel, cc):
+    self._commands = self._commands + 1 if self.last_angle_request else 1
+    if not cc.wrxMadsMonoTime:
+      return angle  # ACC steering keeps the stock start.
+    step = self.START_STEP + self.START_STEP_GAIN * max(0, self._commands - self.START_COMMANDS)
+    # Start from the wheel itself. While it is still turning, for example after
+    # the driver lets go, let the command follow it instead of holding it back.
+    last = self.apply_angle_last if self.last_angle_request else wheel
+    return min(max(angle, min(last, wheel) - step), max(last, wheel) + step)
 
   def _steer_due(self, lat_active):
     if self.frame % self.p.STEER_STEP != self._steer_phase:
@@ -89,7 +107,7 @@ class WrxMadsInterface(CarInterface):
     super().__init__(CP)
     if (self.wrx_main_switch is None or CP.alternativeExperience not in WRX_MADS_MODES or len(CP.safetyConfigs) != 1 or
         CP.safetyConfigs[0].safetyModel != structs.CarParams.SafetyModel.subaru or CP.safetyConfigs[0].safetyParam != wrx_mads_param(CP)):
-      raise ValueError("Expected the exact stock 2024 WRX 6MT firmware profile")
+      raise ValueError("Expected an exact stock 2024 or 2026 WRX 6MT firmware profile")
     self.switch = WrxCruiseSwitch()
     self.camera = CANParser(DBC[CP.carFingerprint][Bus.pt], [("ES_LKAS_ANGLE", 50)], CanBus.camera)
     self.mads_active = self.lateral_allowed = False
