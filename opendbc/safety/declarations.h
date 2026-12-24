@@ -422,6 +422,7 @@ typedef struct {
   uint32_t wrx_inhibits;
   WrxLkasSetting wrx_lkas;
   bool wrx_lkas_was_on;
+  bool wrx_lkas_released;
   uint32_t wrx_lkas_on_ts;
   WrxLkasHold wrx_lkas_hold;
   uint32_t wrx_lkas_ready_ts;

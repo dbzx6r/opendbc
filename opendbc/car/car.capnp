@@ -214,6 +214,7 @@ struct CarState {
   wrxStandbyShift @63 :Bool;  # Unused. Only in logs up to Panda firmware C5
   wrxShiftRelease @64 :Bool;  # Unused, as above
   wrxShiftPause @65 :Bool;    # Unused, as above
+  wrxLkasReleased @66 :Bool;  # WRX LKAS was switched off, so EyeSight cruise runs without openpilot
 
   # button presses
   buttonEvents @11 :List(ButtonEvent);

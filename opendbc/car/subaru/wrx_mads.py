@@ -362,7 +362,7 @@ class WrxRestartInterface(WrxMadsInterface):
 
 
 class WrxDriveInterface(WrxMadsInterface):
-  """C9 treats a car rolling forward as in Drive, like sunnypilot's manual cars.
+  """C10 treats a car rolling forward as in Drive, like sunnypilot's manual cars.
 
   The clutch, neutral and gear readings do not withdraw steering. Reverse, any
   wheel that does not report forward and unknown gear codes still do. Active
@@ -371,6 +371,7 @@ class WrxDriveInterface(WrxMadsInterface):
 
   The car's LKAS button starts and ends the same session as cruise main, and
   needs main on. Any press ends a session. Only switching LKAS on may start one.
+  Switching it off also ends openpilot with ACC set, and on brings it back.
   """
   ENTRY_SPEED = HOLD_SPEED = 0.3  # m/s
   TOUCH_TORQUE = 150
@@ -388,6 +389,7 @@ class WrxDriveInterface(WrxMadsInterface):
     self._touch_start = self._touch_last = 0
     self._lkas: bool | None = None  # last reported setting, None after a fault
     self._lkas_on = 0  # when it was last reported on
+    self._released = False  # switched off after having been on
     self._start_pending = False
     self._granted = 0  # last time a session was permitted, paused or just started
 
@@ -395,6 +397,8 @@ class WrxDriveInterface(WrxMadsInterface):
     states = _samples(cam, "ES_LKAS_State", "LKAS_Dash_State")
     if any(states):
       self._lkas_on = self._now
+    if states:
+      self._released = self._lkas_on > 0 and not states[-1]
     return any(s not in (0, 1, 2) for s in states) or any(_samples(cam, "ES_LKAS_State", "LKAS_ACTIVE"))
 
   def _camera_request_expected(self):
@@ -432,7 +436,15 @@ class WrxDriveInterface(WrxMadsInterface):
     cs = super().update(can_packets)
     self._lkas_press(cs)
     cs.cruiseState.wrxMainQualified = self.wrx_main_switch.main_available
-    if not cs.cruiseState.enabled:
+    cs.wrxLkasReleased = self._released
+    if cs.cruiseState.enabled:
+      if self._released:
+        # Withdraw now. Panda rejects any later request on its own.
+        cs.blockPcmEnable = True
+        self._clear = self._holding = False
+        # LKAS on again must pass the same checks as setting cruise.
+        self.wrx_acc_armed = True
+    else:
       cs.cruiseState.available = self.switch.main_available
       if not cs.cruiseState.available:
         cs.blockPcmEnable = True

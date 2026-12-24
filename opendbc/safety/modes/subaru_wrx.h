@@ -241,6 +241,15 @@ static void wrx_update_lkas_button(const CANPacket_t *msg) {
                                   safety.wrx_cruise.main_on && wrx_forward() && !brake_ends;
     }
     safety.wrx_lkas = lkas;
+
+    // Once LKAS has been on, switching it off also releases steering with ACC,
+    // until it is on again. ACC itself stays on. The setting is off at every
+    // ignition, which releases nothing.
+    const bool released = safety.wrx_lkas_was_on && (lkas == WRX_LKAS_OFF);
+    if (safety.wrx_lkas_released && !released && safety.cruise_engaged_prev && !safety.brake_pressed) {
+      enter_controls();
+    }
+    safety.wrx_lkas_released = released;
   }
 }
 #else
@@ -500,7 +509,11 @@ static bool wrx_lateral_allowed(void) {
              !wrx_forward() || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
     // Suppress this request without cancelling cruise on a driver override.
   } else if (safety.wrx_cruise.acc) {
+#ifdef WRX_MADS_CONTINUITY
+    allowed = safety.controls_allowed && !safety.wrx_lkas_released;
+#else
     allowed = safety.controls_allowed;
+#endif
   } else {
     const bool brake_blocks = safety.brake_pressed && (!safety.wrx_request_prev ||
                               safety.m_mads_state.disengage_lateral_on_brake || safety.m_mads_state.pause_lateral_on_brake);

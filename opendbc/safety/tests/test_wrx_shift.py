@@ -466,18 +466,56 @@ class TestLkasButton(WrxMadsFixture):
     self.rx("ES_LKAS_ANGLE", 2, LKAS_Request=1)
     self.check(False)
 
-  def test_acc_steering_is_independent_of_the_button(self):
-    self.ready()
-    for acc in (0, 1):
+  def acc(self, *states):
+    for acc in states:
       self.rx("ES_Status", 1, Cruise_Activated=acc)
       self.rx("ES_Distance", 1)
       self.rx("WRX_Cruise_Status", 1, Cruise_On=1)
-    self.assertTrue(self.safety.get_controls_allowed())
-    for on in (2, 0, 1, 0):
+
+  def test_button_releases_acc_steering(self):
+    self.ready()
+    self.acc(0, 1)
+    self.press(0)  # Off since the ignition is not a press.
+    self.assertTrue(self.request())
+    for on in (2, 0, 1, 0, 0, 1):
       self.press(on)
       self.assertEqual(self.safety.safety_controls_allowed_mads(), bool(on))
-      self.assertTrue(self.safety.get_controls_allowed())
-      self.assertTrue(self.request())
+      self.assertEqual(self.request(), bool(on))
+      self.assertTrue(self.request(False))
+
+  def test_released_until_lkas_is_on_again(self):
+    self.ready()
+    self.press(1)
+    self.press(0)
+    self.acc(0, 1)  # Setting cruise again does not bring it back.
+    self.assertFalse(self.request())
+    # The host has disengaged by now, so its heartbeat ended ordinary control.
+    self.safety.set_controls_allowed(False)
+    self.press(1)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertTrue(self.request())
+
+  def test_lkas_on_never_grants_control_without_acc(self):
+    for acc, brake in ((False, False), (True, True)):
+      self.ready()
+      self.press(1)
+      self.press(0)
+      if acc:
+        self.acc(0, 1)
+      self.safety.set_controls_allowed(False)
+      for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+        state.brake_pressed = brake
+      self.press(1)
+      self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_lkas_on_after_other_disengagement_grants_nothing(self):
+    self.ready()
+    self.acc(0, 1)
+    self.press(1)
+    self.safety.set_controls_allowed(False)
+    self.press(2)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertFalse(self.request())
 
   def test_both_copies_and_no_fault_required(self):
     self.ready()
