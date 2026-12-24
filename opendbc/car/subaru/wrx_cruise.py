@@ -84,6 +84,10 @@ class WrxCruiseSwitch:
     return self._previous == (True, True, False) and self._cycle_start > stamp_ns
 
   @property
+  def main_on(self) -> bool:
+    return self._previous is not None and self._previous[0]
+
+  @property
   def in_standby_pulse(self) -> bool:
     return self._previous == (True, False, True) and all(c == (self._counter + 1) % 16 for c, _, _ in self._parts.values())
 

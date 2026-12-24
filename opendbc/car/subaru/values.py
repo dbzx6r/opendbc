@@ -71,6 +71,7 @@ class SubaruFlags(IntFlag):
   SEND_INFOTAINMENT = 1
   DISABLE_EYESIGHT = 2
   HAS_BSM = 128  # blind spot monitoring
+  SEND_WRX_ALERTS = 512  # camera message with a second copy of the LKAS alerts
 
   # Static flags
   GLOBAL_GEN2 = 4

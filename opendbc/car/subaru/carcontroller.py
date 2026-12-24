@@ -181,6 +181,9 @@ class CarController(CarControllerBase):
         if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
           can_sends.append(subarucan.create_es_infotainment(self.packer, self.frame // 10, CS.es_infotainment_msg, hud_control.visualAlert))
 
+        if self.CP.flags & SubaruFlags.SEND_WRX_ALERTS:
+          can_sends.append(subarucan.create_wrx_alerts(self.packer, self.frame // 10, CS.wrx_alerts_msg))
+
       if self.CP.openpilotLongitudinalControl:
         if self.frame % 5 == 0:
           can_sends.append(subarucan.create_es_status(self.packer, self.frame // 5, CS.es_status_msg,

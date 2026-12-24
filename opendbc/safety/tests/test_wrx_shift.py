@@ -1,5 +1,6 @@
 """Rolling forward counts as Drive for independent WRX steering, whatever the clutch, gear or neutral switch reads."""
 from itertools import product
+import unittest
 
 from opendbc.safety import ALTERNATIVE_EXPERIENCE as ALT
 from opendbc.safety.tests.libsafety import libsafety_py
@@ -305,3 +306,191 @@ class TestWrxDrive(WrxMadsFixture):
           self.assertFalse(self.request(True, 30))
         else:
           self.check(False)
+
+
+@unittest.skipUnless(libsafety_py.WRX_CONTINUITY, "driving build only")
+class TestLkasButton(WrxMadsFixture):
+  """The camera's LKAS setting is the only trace of the button. It starts and ends the main-switch session."""
+  def ready(self, main=True, mode=ALT.ENABLE_MADS, lkas=0, **kwargs):
+    # Cruise main was already on before startup, so it has not started a session.
+    self.start(mode=mode)
+    for _ in range(4):
+      self.cycle(main, moving=True, lkas=lkas, **kwargs)
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+
+  def press(self, lkas):
+    self.rx("ES_LKAS_State", 2, LKAS_Dash_State=lkas)
+
+  def check(self, allowed):
+    for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+      self.assertEqual(state.wrx_main_qualified, allowed)
+    self.assertEqual(self.safety.safety_controls_allowed_mads(), allowed)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertEqual(self.request(), allowed)
+
+  def test_each_press_switches(self):
+    self.ready()
+    for on in (1, 0, 1, 0, 1):
+      self.press(on)
+      self.check(bool(on))
+      for _ in range(3):
+        self.cycle(moving=True, lkas=on)
+        self.check(bool(on))
+        self.assertTrue(self.request(bool(on)))
+
+  def test_press_ends_a_main_switch_session(self):
+    self.slow_session()
+    self.assertTrue(self.request())
+    self.press(1)
+    self.check(False)
+    # Switching off never starts one, whoever switched it.
+    self.press(0)
+    self.check(False)
+    self.press(1)
+    self.check(True)
+
+  def test_steering_and_ready_are_the_same_setting(self):
+    self.ready()
+    self.press(1)
+    for state in (2, 1, 2, 2, 1):
+      self.press(state)
+      self.check(True)
+    self.press(2)
+    self.press(0)
+    self.check(False)
+
+  def test_setting_already_on_is_not_a_press(self):
+    for lkas in (1, 2):
+      self.ready(lkas=lkas)
+      self.press(lkas)
+      self.check(False)
+
+  def test_needs_cruise_main(self):
+    self.ready(main=False)
+    self.press(1)
+    self.check(False)
+    self.ready()
+    self.press(1)
+    self.rx("WRX_Cruise_Status", 1, Cruise_On=0)
+    self.check(False)
+    # Main on alone does not restore it.
+    for _ in range(4):
+      self.cycle(moving=True, lkas=1)
+    self.check(False)
+
+  def test_not_while_direction_is_unclear(self):
+    self.ready()
+    for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+      state.wrx_direction_ambiguous = True
+    self.press(1)
+    self.assertFalse(self.safety.safety_a.state.wrx_main_qualified)
+
+  def test_fault_consumes_the_press(self):
+    for name, bus, fault, clear in (("BodyInfo", 0, {"WRX_Reverse": 1}, {}), ("Steering_Torque", 0, {"Steer_Warning": 1}, {}),
+                                    ("ES_LKAS_State", 2, {"LKAS_Dash_State": 3}, {}), ("ES_LKAS_State", 2, {"LKAS_ACTIVE": 1}, {})):
+      with self.subTest(name=name, fault=fault):
+        self.ready()
+        self.rx(name, bus, **fault)
+        self.press(1)
+        self.rx(name, bus, **clear)
+        for _ in range(4):
+          self.cycle(moving=True, lkas=1)
+        self.check(False)
+
+  def test_bad_frame_is_not_a_press(self):
+    self.ready()
+    msg = self.pack("ES_LKAS_State", 2, {"LKAS_Dash_State": 1})
+    msg[0].data[0] ^= 1
+    self.assertFalse(self.safety.safety_rx_hook(msg))
+    self.check(False)
+
+  def test_brake_blocks_steering_but_keeps_the_press(self):
+    self.ready(brake=True)
+    self.press(1)
+    self.assertTrue(self.safety.safety_controls_allowed_mads())
+    self.assertFalse(self.request())
+    self.cycle(moving=True, lkas=1)
+    self.check(True)
+    self.ready(mode=ALT.ENABLE_MADS | ALT.MADS_PAUSE_LATERAL_ON_BRAKE, brake=True)
+    self.press(1)
+    self.assertFalse(self.safety.safety_controls_allowed_mads())
+    self.assertFalse(self.request())
+    self.cycle(moving=True, lkas=1)
+    self.check(True)
+    self.ready(mode=ALT.ENABLE_MADS | ALT.MADS_DISENGAGE_LATERAL_ON_BRAKE, brake=True)
+    self.press(1)
+    self.check(False)
+    self.cycle(moving=True, lkas=1)
+    self.check(False)
+
+  def test_held_wheel_blocks_steering_but_keeps_the_press(self):
+    self.ready()
+    self.rx("Steering_Torque", 0, Steer_Torque_Sensor=200)
+    self.press(1)
+    self.assertTrue(self.safety.safety_controls_allowed_mads())
+    self.assertFalse(self.request())
+    self.rx("Steering_Torque", 0)
+    self.check(True)
+
+  def test_press_at_a_stop_then_pull_away(self):
+    self.start()
+    for _ in range(4):
+      self.cycle(brake=True)
+    self.press(1)
+    self.assertFalse(self.request())
+    self.cycle(lkas=1)
+    self.assertFalse(self.request())  # still stopped
+    self.cycle(moving=True, speed_kph=2, lkas=1)
+    self.check(True)
+
+  def test_camera_request_needs_the_setting(self):
+    self.ready()
+    self.press(1)
+    for _ in range(50):
+      self.cycle(moving=True, lkas=2)
+      self.rx("ES_LKAS_ANGLE", 2, LKAS_Request=1)
+      self.check(True)
+    # It may finish shortly after the setting goes off, and never later.
+    self.press(0)
+    for elapsed, inhibited in ((1_999_999, False), (2_000_000, True)):
+      self.ready()
+      self.press(1)
+      stamp = self.time_us
+      self.press(0)
+      while self.time_us - stamp < 1_950_000:
+        self.cycle(moving=True)
+      self.safety.set_timer(stamp + elapsed)
+      self.rx("ES_LKAS_ANGLE", 2, LKAS_Request=1)
+      self.assertEqual(self.safety.safety_a.state.wrx_inhibits != 0, inhibited)
+    self.slow_session()
+    self.rx("ES_LKAS_ANGLE", 2, LKAS_Request=1)
+    self.check(False)
+
+  def test_acc_steering_is_independent_of_the_button(self):
+    self.ready()
+    for acc in (0, 1):
+      self.rx("ES_Status", 1, Cruise_Activated=acc)
+      self.rx("ES_Distance", 1)
+      self.rx("WRX_Cruise_Status", 1, Cruise_On=1)
+    self.assertTrue(self.safety.get_controls_allowed())
+    for on in (2, 0, 1, 0):
+      self.press(on)
+      self.assertEqual(self.safety.safety_controls_allowed_mads(), bool(on))
+      self.assertTrue(self.safety.get_controls_allowed())
+      self.assertTrue(self.request())
+
+  def test_both_copies_and_no_fault_required(self):
+    self.ready()
+    self.press(1)
+    for state in (self.safety.safety_a.state, self.safety.safety_b.state):
+      state.controls_allowed_lateral = False
+      self.assertFalse(self.safety.safety_controls_allowed_mads())
+      state.controls_allowed_lateral = True
+      state.heartbeat_engaged_mads = False
+      self.assertFalse(self.safety.safety_controls_allowed_mads())
+      state.heartbeat_engaged_mads = True
+    self.safety.safety_redundancy_fault = True
+    try:
+      self.assertFalse(self.safety.safety_controls_allowed_mads())
+    finally:
+      self.safety.safety_redundancy_fault = False

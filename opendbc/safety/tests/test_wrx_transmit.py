@@ -152,7 +152,7 @@ class TestWrxTransmit(WrxMadsFixture):
 
   def test_interrupted_request_cannot_mask_override_or_eyesight(self):
     self.active()
-    self.rx("ES_LKAS_State", 2, LKAS_Dash_State=1)
+    self.rx("ES_LKAS_State", 2, LKAS_Dash_State=1)  # In the driving build this press ends the session.
     self.assertFalse(self.safety.safety_controls_allowed_mads())
     self.active()
     self.cycle(moving=True, speed_kph=14)

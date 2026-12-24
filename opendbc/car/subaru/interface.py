@@ -80,6 +80,8 @@ class CarInterface(CarInterfaceBase):
     # Detect infotainment message sent from the camera
     if not (ret.flags & SubaruFlags.PREGLOBAL) and 0x323 in fingerprint[2]:
       ret.flags |= SubaruFlags.SEND_INFOTAINMENT.value
+    if ret.flags & SubaruFlags.MANUAL and 0x3C4 in fingerprint[2]:
+      ret.flags |= SubaruFlags.SEND_WRX_ALERTS.value
 
     if ret.flags & SubaruFlags.PREGLOBAL:
       if 0x25c in fingerprint[0]:

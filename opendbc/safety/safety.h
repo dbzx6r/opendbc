@@ -476,6 +476,7 @@ void safety_heartbeat_mads(bool engaged) {
   }
   safety_a.state.heartbeat_engaged_mads = engaged;
   safety_b.state.heartbeat_engaged_mads = engaged;
+#ifndef WRX_MADS_CONTINUITY
   // A withdrawn heartbeat during Ready must survive even a second heartbeat
   // arriving before the next CAN sample.
   if (!engaged && ((safety_a.state.wrx_lkas_hold != WRX_LKAS_CLEAR) || (safety_b.state.wrx_lkas_hold != WRX_LKAS_CLEAR))) {
@@ -484,11 +485,15 @@ void safety_heartbeat_mads(bool engaged) {
     current_copy = &safety_a;
     wrx_revoke();
   }
+#endif
 }
 
 static bool safety_mads_session_allowed(void) {
-  return safety_a.state.controls_allowed_lateral && safety_b.state.controls_allowed_lateral && !safety_redundancy_fault &&
-         (safety_a.state.wrx_lkas_hold == WRX_LKAS_CLEAR) && (safety_b.state.wrx_lkas_hold == WRX_LKAS_CLEAR);
+  bool allowed = safety_a.state.controls_allowed_lateral && safety_b.state.controls_allowed_lateral && !safety_redundancy_fault;
+#ifndef WRX_MADS_CONTINUITY
+  allowed = allowed && (safety_a.state.wrx_lkas_hold == WRX_LKAS_CLEAR) && (safety_b.state.wrx_lkas_hold == WRX_LKAS_CLEAR);
+#endif
+  return allowed;
 }
 
 // A cruise edge can precede the first host heartbeat. Report permission

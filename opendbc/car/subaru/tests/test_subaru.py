@@ -8,10 +8,12 @@ from opendbc.can import CANPacker, CANParser
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.lateral import MAX_LATERAL_ACCEL
+from opendbc.car.subaru import subarucan
 from opendbc.car.subaru.carcontroller import get_safety_CP
 from opendbc.car.subaru.carstate import CarState
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.interface import CarInterface
+from opendbc.car.subaru.subarucan import subaru_checksum
 from opendbc.car.subaru.values import CAR, DBC, CanBus, CarControllerParams, SubaruFlags
 from opendbc.car.vehicle_model import VehicleModel
 
@@ -88,6 +90,40 @@ class TestSubaruFingerprint(unittest.TestCase):
         assert cs.leftBlinker
       if i == 2:
         assert cs.rightBlinker
+
+  def test_wrx_hands_on_wheel_filter(self):
+    # Payloads recorded from the camera after the checksum and counter (routes 02, 08, 09, 10, 1d).
+    packer = CANPacker(DBC[CAR.SUBARU_WRX_2024][Bus.pt])
+    for recorded, expected in (
+      ("000104000000", "000000000000"), ("1c0704000000", "000000000000"), ("000704000000", "000000000000"),
+      ("1e0030000000", "000000000000"),
+      # Lane departure, LKAS off, start and stop chimes and lane display are not ours to hide.
+      *((p, p) for p in ("000000000000", "000000010000", "190000000000", "190000010000", "180000000000",
+                         "0c0006000000", "1b0002000000", "000002000000", "001d00000000")),
+      # Any other alert that arrives together with the warning still gets through.
+      ("0c0706000000", "0c0006000000"), ("0c0036000000", "0c0006000000"),
+    ):
+      for counter in range(16):
+        parser = CANParser(DBC[CAR.SUBARU_WRX_2024][Bus.pt], [("WRX_ES_Alerts", 10)], CanBus.camera)
+        data = bytearray(bytes([0, counter]) + bytes.fromhex(recorded))
+        data[0] = subaru_checksum(0x3C4, None, data)
+        parser.update([(1, [(0x3C4, bytes(data), CanBus.camera)])])
+        addr, out, bus = subarucan.create_wrx_alerts(packer, 40 + counter, parser.vl["WRX_ES_Alerts"])
+        assert (addr, bus) == (0x3C4, CanBus.main)
+        assert out[2:].hex() == expected, recorded
+        assert out[1] == (40 + counter) % 16 and out[0] == subaru_checksum(addr, None, bytearray(out))
+
+  def test_wrx_alerts_are_replaced_only_if_the_camera_sends_them(self):
+    for platform in (CAR.SUBARU_WRX_2024, CAR.SUBARU_WRX_2026):
+      for present in (False, True):
+        fp = gen_empty_fingerprint()
+        if present:
+          fp[CanBus.camera][0x3C4] = 8
+        cp = CarInterface.get_params(platform, fp, [], alpha_long=False, is_release=False, docs=False)
+        ci = CarInterface(cp)
+        ci.update([])
+        sent = [frame for i in range(20) for frame in ci.apply(structs.CarControl().as_reader(), i * 10_000_000)[1] if frame[0] == 0x3C4]
+        assert len(sent) == 2 * present
 
   @staticmethod
   def _wrx_2024_engagement_check():

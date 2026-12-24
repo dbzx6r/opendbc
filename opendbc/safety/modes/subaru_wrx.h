@@ -126,6 +126,10 @@ static void wrx_revoke(void) {
   safety.wrx_request_prev = false;
   safety.wrx_stopped_repeat = false;
   safety.wrx_cruise = (WrxCruiseMonitor){0};
+#ifdef WRX_MADS_CONTINUITY
+  // A change seen across a fault is not a button press.
+  safety.wrx_lkas = WRX_LKAS_UNKNOWN;
+#endif
   mads_exit_controls(MADS_DISENGAGE_REASON_LAG);
   safety.m_mads_state.controls_requested_lateral = false;
   mads_state_update(safety.vehicle_moving, false, false, safety.brake_pressed, false);
@@ -209,8 +213,37 @@ static bool wrx_direction_dropout(uint32_t direction) {
   }
   return dropout;
 }
-#endif
 
+// The camera reports the car's LKAS button as off (0), ready (1) or steering
+// (2). Panda never forwards the camera's own steering. With ACC set, a request
+// is expected while the setting is on. On recorded drives it ended within
+// 1.4 s of switching off. Any other camera request is still an inhibit.
+#define WRX_LKAS_LINGER_US 2000000U
+
+static uint8_t wrx_lkas_dash(const CANPacket_t *msg) {
+  return (msg->data[2] >> 2U) & 3U;
+}
+
+static bool wrx_lkas_request_expected(void) {
+  return safety.wrx_lkas_was_on && (safety_get_ts_elapsed(safety_ts, safety.wrx_lkas_on_ts) < WRX_LKAS_LINGER_US);
+}
+
+// The button starts and ends the same session as cruise main, and needs main
+// on. Any press ends a session. Only switching on may start one, since the
+// camera could also switch off by itself. A held brake or the driver holding
+// the wheel does not lose the press. Both still block steering at TX.
+static void wrx_update_lkas_button(const CANPacket_t *msg) {
+  if (msg->addr == MSG_SUBARU_ES_LKAS_State) {
+    const WrxLkasSetting lkas = (wrx_lkas_dash(msg) != 0U) ? WRX_LKAS_ON : WRX_LKAS_OFF;
+    if ((safety.wrx_lkas != WRX_LKAS_UNKNOWN) && (safety.wrx_lkas != lkas)) {
+      const bool brake_ends = safety.brake_pressed && safety.m_mads_state.disengage_lateral_on_brake;
+      safety.wrx_main_qualified = (lkas == WRX_LKAS_ON) && !safety.wrx_main_qualified && safety.wrx_cruise.previous_valid &&
+                                  safety.wrx_cruise.main_on && wrx_forward() && !brake_ends;
+    }
+    safety.wrx_lkas = lkas;
+  }
+}
+#else
 // Retain only a previously authorized, already inactive session below the
 // steering hold speed. Ready is never an engagement edge. Bound the entire
 // wait by the host's 200-tick mismatch interval, including camera clearance.
@@ -223,6 +256,7 @@ static bool wrx_can_wait_for_lkas(void) {
          safety.vehicle_moving && (vehicle_speed_ms(safety.vehicle_speed.values[0]) < (16.0f * 0.44704f)) &&
          (safety_get_ts_elapsed(safety_ts, safety.wrx_lkas_ready_ts) < 2000000U);
 }
+#endif
 
 static bool wrx_independent_motion(void) {
   const float speed = vehicle_speed_ms(safety.vehicle_speed.values[0]);
@@ -243,6 +277,9 @@ static bool wrx_independent_motion(void) {
 }
 
 static void wrx_update_inhibits(const CANPacket_t *msg, bool waiting) {
+#ifdef WRX_MADS_CONTINUITY
+  SAFETY_UNUSED(waiting);
+#endif
   // Each inhibit is cleared only by a good sample of the same signal.
   bool inhibit = false;
   if (msg->addr == MSG_SUBARU_Steering_Torque) {
@@ -283,6 +320,14 @@ static void wrx_update_inhibits(const CANPacket_t *msg, bool waiting) {
     inhibit = GET_BIT(msg, 48U) || GET_BIT(msg, 32U);
     safety.wrx_dashboard = GET_BIT(msg, 49U) && GET_BIT(msg, 50U);
   } else if (msg->addr == MSG_SUBARU_ES_LKAS_State) {
+#ifdef WRX_MADS_CONTINUITY
+    const uint8_t dash = wrx_lkas_dash(msg);
+    inhibit = GET_BIT(msg, 17U) || (dash == 3U);
+    if (dash != 0U) {
+      safety.wrx_lkas_was_on = true;
+      safety.wrx_lkas_on_ts = safety_ts;
+    }
+#else
     const uint8_t status = msg->data[2] & 0xEU;
     if (status == 4U) {  // Dash Ready, LKAS_ACTIVE clear
       if (!waiting) {
@@ -296,11 +341,16 @@ static void wrx_update_inhibits(const CANPacket_t *msg, bool waiting) {
     } else {
       // Already off.
     }
+#endif
   } else if (msg->addr == MSG_SUBARU_ES_LKAS_ANGLE) {
     inhibit = GET_BIT(msg, 12U);
+#ifdef WRX_MADS_CONTINUITY
+    inhibit = inhibit && !wrx_lkas_request_expected();
+#else
     if (!inhibit && (safety.wrx_lkas_hold == WRX_LKAS_WAIT_CAMERA)) {
       safety.wrx_lkas_hold = WRX_LKAS_CLEAR;
     }
+#endif
   } else {
     // The cruise cycle is validated below.
   }
@@ -421,10 +471,15 @@ static void wrx_mads_rx(const CANPacket_t *msg, bool valid, bool whitelisted) {
       wrx_revoke();
     } else {
       wrx_update_cruise(msg);
+#ifdef WRX_MADS_CONTINUITY
+      wrx_update_lkas_button(msg);
+      if (wrx_direction_blocked()) {
+#else
       // Include both the first Ready frame and the inactive camera frame after Off.
       if ((waiting || (safety.wrx_lkas_hold != WRX_LKAS_CLEAR)) && !wrx_can_wait_for_lkas()) {
         wrx_revoke();
       } else if (wrx_direction_blocked()) {
+#endif
         wrx_revoke();
       } else {
         wrx_update_motion(msg);
@@ -439,7 +494,10 @@ static bool wrx_lateral_allowed(void) {
     // Revoke even if the first indication of a fault is at TX.
     wrx_revoke();
   } else if (wrx_driver_override() || safety.wrx_override_pending || (safety.wrx_inhibits != 0U) ||
-             (safety.wrx_lkas_hold != WRX_LKAS_CLEAR) || !wrx_forward() || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
+#ifndef WRX_MADS_CONTINUITY
+             (safety.wrx_lkas_hold != WRX_LKAS_CLEAR) ||
+#endif
+             !wrx_forward() || safety.wrx_cancel || !safety.wrx_cruise.main_on) {
     // Suppress this request without cancelling cruise on a driver override.
   } else if (safety.wrx_cruise.acc) {
     allowed = safety.controls_allowed;

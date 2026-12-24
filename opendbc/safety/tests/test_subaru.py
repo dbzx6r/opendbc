@@ -31,6 +31,7 @@ class SubaruMsg(enum.IntEnum):
   ES_DashStatus     = 0x321
   ES_LKAS_State     = 0x322
   ES_Infotainment   = 0x323
+  WRX_ES_Alerts     = 0x3c4
 
 
 SUBARU_MAIN_BUS = 0
@@ -260,9 +261,10 @@ class TestSubaruGen2AngleStockLongitudinalSafety(TestSubaruAngleSafetyBase):
   ALT_MAIN_BUS = SUBARU_ALT_BUS
   SAFETY_PARAM = SubaruSafetyFlags.GEN2 | SubaruSafetyFlags.LKAS_ANGLE
   TX_MSGS = [msg for msg in lkas_tx_msgs(SUBARU_ALT_BUS, SubaruMsg.ES_LKAS_ANGLE) if msg[0] != SubaruMsg.ES_Distance]
+  TX_MSGS.append([SubaruMsg.WRX_ES_Alerts, SUBARU_MAIN_BUS])
   RELAY_MALFUNCTION_ADDRS = {SUBARU_MAIN_BUS: (SubaruMsg.ES_LKAS_ANGLE, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
-                                               SubaruMsg.ES_Infotainment)}
-  FWD_BLACKLISTED_ADDRS = fwd_blacklisted_addr(SubaruMsg.ES_LKAS_ANGLE)
+                                               SubaruMsg.ES_Infotainment, SubaruMsg.WRX_ES_Alerts)}
+  FWD_BLACKLISTED_ADDRS = {bus: [*addrs, SubaruMsg.WRX_ES_Alerts] for bus, addrs in fwd_blacklisted_addr(SubaruMsg.ES_LKAS_ANGLE).items()}
 
   def test_wrx_2024_acc_authority(self):
     platform = CAR.SUBARU_WRX_2024
@@ -544,6 +546,7 @@ class TestWrxMadsStop(WrxMadsFixture):
     self.assertTrue(self.safety.get_controls_allowed())
     self.assertTrue(self.request(True, 0.1))
 
+  @unittest.skipIf(libsafety_py.WRX_CONTINUITY, "the driving build uses the LKAS button")
   def test_lkas_ready_needs_off_then_inactive_camera(self):
     for bsd in (False, True):
       with self.subTest(bsd=bsd):
@@ -566,6 +569,7 @@ class TestWrxMadsStop(WrxMadsFixture):
         self.cycle(moving=True, speed_kph=33)
         self.assertTrue(self.request())
 
+  @unittest.skipIf(libsafety_py.WRX_CONTINUITY, "the driving build uses the LKAS button")
   def test_lkas_ready_cannot_mask_withdrawal(self):
     for name, bus, fields in (
       ("ES_LKAS_State", 2, {"LKAS_Dash_State": 2}), ("ES_LKAS_State", 2, {"LKAS_Dash_State": 3}),
@@ -589,6 +593,7 @@ class TestWrxMadsStop(WrxMadsFixture):
         self.assertFalse(self.safety.safety_controls_allowed_mads())
         self.assertFalse(self.request())
 
+  @unittest.skipIf(libsafety_py.WRX_CONTINUITY, "the driving build uses the LKAS button")
   def test_lkas_ready_never_grants_or_refreshes(self):
     for loss in ("startup", "heartbeat", "timeout", "late_off", "bad_counter", "bad_checksum", "takeover_after_off", "speed", "active"):
       with self.subTest(loss=loss):
@@ -633,6 +638,7 @@ class TestWrxMadsStop(WrxMadsFixture):
         self.assertFalse(self.safety.safety_controls_allowed_mads())
         self.assertFalse(self.request())
 
+  @unittest.skipIf(libsafety_py.WRX_CONTINUITY, "the driving build uses the LKAS button")
   def test_lkas_ready_requires_consistent_prior_state(self):
     # Simulate loss of a prerequisite before the first Ready frame, even
     # when main qualification has not yet caught up with the changed input.
@@ -654,6 +660,7 @@ class TestWrxMadsStop(WrxMadsFixture):
         self.assertFalse(self.safety.safety_a.state.wrx_main_qualified)
         self.assertFalse(self.safety.safety_b.state.wrx_main_qualified)
 
+  @unittest.skipIf(libsafety_py.WRX_CONTINUITY, "the driving build uses the LKAS button")
   def test_lkas_ready_both_copies_required(self):
     self.slow_session()
     self.safety.safety_b.state.controls_allowed_lateral = False
@@ -671,6 +678,7 @@ class TestWrxMadsStop(WrxMadsFixture):
     self.assertFalse(self.safety.safety_a.state.wrx_main_qualified)
     self.assertFalse(self.safety.safety_b.state.wrx_main_qualified)
 
+  @unittest.skipIf(libsafety_py.WRX_CONTINUITY, "the driving build uses the LKAS button")
   def test_lkas_ready_cancel_requires_another_main_cycle(self):
     self.slow_session()
     self.rx("ES_LKAS_State", 2, LKAS_Dash_State=1)

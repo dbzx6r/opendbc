@@ -298,6 +298,12 @@ typedef enum __attribute__((packed)) {
   WRX_DROPOUT_USED,
 } WrxDropout;
 
+typedef enum __attribute__((packed)) {
+  WRX_LKAS_UNKNOWN,
+  WRX_LKAS_OFF,
+  WRX_LKAS_ON,
+} WrxLkasSetting;
+
 typedef enum {
   WRX_LKAS_CLEAR,
   WRX_LKAS_READY,
@@ -414,6 +420,9 @@ typedef struct {
   WrxDropout wrx_dropout;
   WrxRestart wrx_restart;
   uint32_t wrx_inhibits;
+  WrxLkasSetting wrx_lkas;
+  bool wrx_lkas_was_on;
+  uint32_t wrx_lkas_on_ts;
   WrxLkasHold wrx_lkas_hold;
   uint32_t wrx_lkas_ready_ts;
 } SafetyState;

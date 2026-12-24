@@ -179,6 +179,13 @@ class WrxMadsInterface(CarInterface):
     # withdrawal, both controlsd and the sender must wait for release.
     return not cs.brakePressed or (self.brake_mode == 0 and self._holding and not self._angle_rejected)
 
+  def _lkas_invalid(self, cam):
+    # Earlier WRX firmware requires the car's own LKAS to be off.
+    return any(any(_samples(cam, "ES_LKAS_State", signal)) for signal in ("LKAS_Dash_State", "LKAS_ACTIVE"))
+
+  def _camera_request_expected(self):
+    return False
+
   def _standby_minimum(self, cs):
     return self.HOLD_SPEED if self._holding else self.ENTRY_SPEED
 
@@ -250,8 +257,8 @@ class WrxMadsInterface(CarInterface):
     if cameras:
       self._camera_counter = cameras[-1]
 
-    cs.stockLkas = any(_samples(self.camera, "ES_LKAS_ANGLE", "LKAS_Request"))
-    cs.invalidLkasSetting = any(any(_samples(cam, "ES_LKAS_State", signal)) for signal in ("LKAS_Dash_State", "LKAS_ACTIVE"))
+    cs.invalidLkasSetting = self._lkas_invalid(cam)
+    cs.stockLkas = any(_samples(self.camera, "ES_LKAS_ANGLE", "LKAS_Request")) and not self._camera_request_expected()
     cs.stockAeb |= any(_samples(alt, "ES_Brake", "AEB_Status"))
     # Preserve a brief override through the next periodic steering message.
     override = self._driver_override()
@@ -355,22 +362,82 @@ class WrxRestartInterface(WrxMadsInterface):
 
 
 class WrxDriveInterface(WrxMadsInterface):
-  """C8 treats a car rolling forward as in Drive, like sunnypilot's manual cars.
+  """C9 treats a car rolling forward as in Drive, like sunnypilot's manual cars.
 
   The clutch, neutral and gear readings do not withdraw steering. Reverse, any
   wheel that does not report forward and unknown gear codes still do. Active
   steering also continues through a brief, light touch. sunnypilot's own
   limit starts, holds and restarts steering.
+
+  The car's LKAS button starts and ends the same session as cruise main, and
+  needs main on. Any press ends a session. Only switching LKAS on may start one.
   """
   ENTRY_SPEED = HOLD_SPEED = 0.3  # m/s
   TOUCH_TORQUE = 150
   # Panda allows 100 ms. Withdraw first so its limit is only a backstop.
   TOUCH_NS = 90_000_000
   RELAX_NS = 100_000_000
+  # The camera keeps requesting briefly after LKAS goes off. Panda uses the same limit.
+  LKAS_LINGER_NS = 2_000_000_000
+  # Panda ends its session on the same frame as the press, and its status can
+  # arrive first. Only a longer loss means that it had already ended.
+  LOST_NS = 500_000_000
 
   def __init__(self, CP):
     super().__init__(CP)
     self._touch_start = self._touch_last = 0
+    self._lkas: bool | None = None  # last reported setting, None after a fault
+    self._lkas_on = 0  # when it was last reported on
+    self._start_pending = False
+    self._granted = 0  # last time a session was permitted, paused or just started
+
+  def _lkas_invalid(self, cam):
+    states = _samples(cam, "ES_LKAS_State", "LKAS_Dash_State")
+    if any(states):
+      self._lkas_on = self._now
+    return any(s not in (0, 1, 2) for s in states) or any(_samples(cam, "ES_LKAS_State", "LKAS_ACTIVE"))
+
+  def _camera_request_expected(self):
+    # Panda never forwards this steering. With LKAS on and ACC set it is normal.
+    return self._lkas_on > 0 and 0 <= self._now - self._lkas_on < self.LKAS_LINGER_NS
+
+  def _set_session(self, on):
+    self.switch.main_available = self.wrx_main_switch.main_available = on
+
+  def _lkas_press(self, cs):
+    """Follow Panda's rule for each change of the camera's LKAS setting."""
+    if self._last_withdrawal == self._now:
+      self._lkas = None  # A change seen across a fault is not a button press.
+      self._start_pending = False
+      return
+    main_on = self.switch.main_on and self.wrx_main_switch.main_on
+    if self.lateral_allowed or self._start_pending or (cs.brakePressed and self.brake_mode != 0):
+      self._granted = self._now
+    if self._start_pending:
+      self._start_pending = False
+      self._set_session(main_on)
+    for state in _samples(self.can_parsers[Bus.cam], "ES_LKAS_State", "LKAS_Dash_State"):
+      on = bool(state)
+      if self._lkas is not None and on != self._lkas:
+        # Panda can have ended the session by itself. Only then does a press
+        # start a new one here. A brake pause is not an end.
+        running = self.switch.main_available and self._now - self._granted < self.LOST_NS
+        forward = all(d == 1 for i in range(1, 5) for d in _samples(self.can_parsers[Bus.alt], "WRX_Direction", f"State_{i}"))
+        # Report the session off for one update, so that every start is a new edge.
+        self._start_pending = on and not running and main_on and forward and not (cs.brakePressed and self.brake_mode == 2)
+        self._set_session(False)
+      self._lkas = on
+
+  def update(self, can_packets):
+    cs = super().update(can_packets)
+    self._lkas_press(cs)
+    cs.cruiseState.wrxMainQualified = self.wrx_main_switch.main_available
+    if not cs.cruiseState.enabled:
+      cs.cruiseState.available = self.switch.main_available
+      if not cs.cruiseState.available:
+        cs.blockPcmEnable = True
+        self._holding = False
+    return cs
 
   def _standby_drive(self, cs, can_packets):
     pt, alt = self.can_parsers[Bus.pt], self.can_parsers[Bus.alt]
