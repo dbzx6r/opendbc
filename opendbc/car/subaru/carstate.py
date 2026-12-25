@@ -143,6 +143,8 @@ class CarState(CarStateBase):
     self.es_dashstatus_msg = copy.copy(cp_cam.vl["ES_DashStatus"])
     if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
       self.es_infotainment_msg = copy.copy(cp_cam.vl["ES_Infotainment"])
+    if self.CP.flags & SubaruFlags.SEND_WRX_ALERTS:
+      self.wrx_alerts_msg = copy.copy(cp_cam.vl["WRX_ES_Alerts"])
 
     return ret
 

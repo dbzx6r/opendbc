@@ -281,6 +281,31 @@ def create_es_static_2(packer):
   return packer.make_can_msg("ES_STATIC_2", CanBus.main, values)
 
 
+def create_wrx_alerts(packer, frame, alerts_msg):
+  """The WRX camera repeats its LKAS alerts here. Remove only the hands-on-wheel ones.
+
+  Recorded values: message 1 is the first warning, 7 the repeated one, which beeps
+  as alert 28. Alert 30 follows when the camera gives up. openpilot steers and
+  watches the driver itself. Lane departure and all other alerts pass through.
+  """
+  values = {s: alerts_msg[s] for s in ("Signal1", "LKAS_Alert", "LKAS_Alert_Msg", "Alert_Type", "LKAS_Off_Type", "Signal2")}
+  values["COUNTER"] = frame % 0x10
+
+  if values["LKAS_Alert_Msg"] in (1, 7):
+    if values["LKAS_Alert"] == 28:
+      values["LKAS_Alert"] = 0
+    if values["Alert_Type"] == 4:
+      values["Alert_Type"] = 0
+    values["LKAS_Alert_Msg"] = 0
+
+  if values["LKAS_Off_Type"] == 3:
+    if values["LKAS_Alert"] == 30:
+      values["LKAS_Alert"] = 0
+    values["LKAS_Off_Type"] = 0
+
+  return packer.make_can_msg("WRX_ES_Alerts", CanBus.main, values)
+
+
 # *** Subaru Pre-global ***
 
 def subaru_preglobal_checksum(packer, values, addr, checksum_byte=7):

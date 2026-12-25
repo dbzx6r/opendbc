@@ -50,6 +50,10 @@ class CarInterface(CarInterfaceBase):
       # angle LKAS safety is only in debug builds
       ret.dashcamOnly = is_release
 
+    # Detect the second copy of the LKAS alerts sent from the camera
+    if candidate == CAR.SUBARU_WRX_2024 and 0x3C4 in fingerprint[2]:
+      ret.flags |= SubaruFlags.SEND_WRX_ALERTS.value
+
     if ret.flags & SubaruFlags.LKAS_ANGLE:
       ret.steerControlType = structs.CarParams.SteerControlType.angle
 
