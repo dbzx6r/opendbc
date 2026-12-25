@@ -215,9 +215,10 @@ static bool wrx_direction_dropout(uint32_t direction) {
 }
 
 // The camera reports the car's LKAS button as off (0), ready (1) or steering
-// (2). Panda never forwards the camera's own steering. With ACC set, a request
-// is expected while the setting is on. On recorded drives it ended within
-// 1.4 s of switching off. Any other camera request is still an inhibit.
+// (2). With ACC set, the camera also requests its own steering while the
+// setting is on. That request is expected, and Panda drops it so that openpilot
+// is the only one steering. On recorded drives it ended within 1.4 s of
+// switching off. Any other camera request is forwarded and is an inhibit.
 #define WRX_LKAS_LINGER_US 2000000U
 
 static uint8_t wrx_lkas_dash(const CANPacket_t *msg) {

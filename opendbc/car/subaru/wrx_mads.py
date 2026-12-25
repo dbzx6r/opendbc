@@ -105,6 +105,8 @@ class WrxMadsInterface(CarInterface):
   ENTRY_SPEED = 20 * CV.MPH_TO_MS
   HOLD_SPEED = 16 * CV.MPH_TO_MS
   RESTART_SPEED = 5 * CV.MPH_TO_MS
+  # Panda also accepts withdrawals. When it refuses those too, openpilot is not steering.
+  REFUSED_NS = 500_000_000
 
   def __init__(self, CP):
     super().__init__(CP)
@@ -121,6 +123,7 @@ class WrxMadsInterface(CarInterface):
     self._override_pending = False
     self._touch_held = False
     self._angle_rejected = False
+    self._refused_since = 0
     self._retime_after_echo = False
     self._last_withdrawal = 0
     self._last_source = 0
@@ -256,6 +259,13 @@ class WrxMadsInterface(CarInterface):
 
     if cameras:
       self._camera_counter = cameras[-1]
+    if not (self._angle_rejected and cs.cruiseState.enabled):
+      self._refused_since = 0
+    elif not self._refused_since:
+      self._refused_since = now
+    # Never show steering as active while nothing reaches the car. Without ACC, a
+    # refusal is routine while parking with the wheel turned past our limit.
+    cs.steerFaultTemporary |= self._refused_since > 0 and now - self._refused_since >= self.REFUSED_NS
 
     cs.invalidLkasSetting = self._lkas_invalid(cam)
     cs.stockLkas = any(_samples(self.camera, "ES_LKAS_ANGLE", "LKAS_Request")) and not self._camera_request_expected()
@@ -362,7 +372,7 @@ class WrxRestartInterface(WrxMadsInterface):
 
 
 class WrxDriveInterface(WrxMadsInterface):
-  """C11 treats a car rolling forward as in Drive, like sunnypilot's manual cars.
+  """C12 treats a car rolling forward as in Drive, like sunnypilot's manual cars.
 
   The clutch, neutral and gear readings do not withdraw steering. Reverse, any
   wheel that does not report forward and unknown gear codes still do. Active
@@ -402,7 +412,7 @@ class WrxDriveInterface(WrxMadsInterface):
     return any(s not in (0, 1, 2) for s in states) or any(_samples(cam, "ES_LKAS_State", "LKAS_ACTIVE"))
 
   def _camera_request_expected(self):
-    # Panda never forwards this steering. With LKAS on and ACC set it is normal.
+    # Panda drops this steering. With LKAS on and ACC set it is normal.
     return self._lkas_on > 0 and 0 <= self._now - self._lkas_on < self.LKAS_LINGER_NS
 
   def _set_session(self, on):
