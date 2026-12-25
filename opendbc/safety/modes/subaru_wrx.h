@@ -228,17 +228,17 @@ static bool wrx_lkas_request_expected(void) {
   return safety.wrx_lkas_was_on && (safety_get_ts_elapsed(safety_ts, safety.wrx_lkas_on_ts) < WRX_LKAS_LINGER_US);
 }
 
-// The button starts and ends the same session as cruise main, and needs main
-// on. Any press ends a session. Only switching on may start one, since the
-// camera could also switch off by itself. A held brake or the driver holding
-// the wheel does not lose the press. Both still block steering at TX.
+// The setting starts and ends the same session as cruise main, and needs main
+// on. Switching on starts one or keeps the one main started. Switching off
+// always ends it. The setting also follows main off and on. A held brake or the
+// driver holding the wheel does not lose the press. Both still block TX.
 static void wrx_update_lkas_button(const CANPacket_t *msg) {
   if (msg->addr == MSG_SUBARU_ES_LKAS_State) {
     const WrxLkasSetting lkas = (wrx_lkas_dash(msg) != 0U) ? WRX_LKAS_ON : WRX_LKAS_OFF;
     if ((safety.wrx_lkas != WRX_LKAS_UNKNOWN) && (safety.wrx_lkas != lkas)) {
       const bool brake_ends = safety.brake_pressed && safety.m_mads_state.disengage_lateral_on_brake;
-      safety.wrx_main_qualified = (lkas == WRX_LKAS_ON) && !safety.wrx_main_qualified && safety.wrx_cruise.previous_valid &&
-                                  safety.wrx_cruise.main_on && wrx_forward() && !brake_ends;
+      const bool start = safety.wrx_cruise.previous_valid && safety.wrx_cruise.main_on && wrx_forward() && !brake_ends;
+      safety.wrx_main_qualified = (lkas == WRX_LKAS_ON) && (safety.wrx_main_qualified || start);
     }
     safety.wrx_lkas = lkas;
 

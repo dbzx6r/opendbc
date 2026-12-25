@@ -362,7 +362,7 @@ class WrxRestartInterface(WrxMadsInterface):
 
 
 class WrxDriveInterface(WrxMadsInterface):
-  """C10 treats a car rolling forward as in Drive, like sunnypilot's manual cars.
+  """C11 treats a car rolling forward as in Drive, like sunnypilot's manual cars.
 
   The clutch, neutral and gear readings do not withdraw steering. Reverse, any
   wheel that does not report forward and unknown gear codes still do. Active
@@ -370,8 +370,8 @@ class WrxDriveInterface(WrxMadsInterface):
   limit starts, holds and restarts steering.
 
   The car's LKAS button starts and ends the same session as cruise main, and
-  needs main on. Any press ends a session. Only switching LKAS on may start one.
-  Switching it off also ends openpilot with ACC set, and on brings it back.
+  needs main on. Switching LKAS on starts one or keeps it, and off ends it.
+  Off also ends openpilot with ACC set, and on brings it back.
   """
   ENTRY_SPEED = HOLD_SPEED = 0.3  # m/s
   TOUCH_TORQUE = 150
@@ -380,8 +380,7 @@ class WrxDriveInterface(WrxMadsInterface):
   RELAX_NS = 100_000_000
   # The camera keeps requesting briefly after LKAS goes off. Panda uses the same limit.
   LKAS_LINGER_NS = 2_000_000_000
-  # Panda ends its session on the same frame as the press, and its status can
-  # arrive first. Only a longer loss means that it had already ended.
+  # Panda's status lags a new session. Only a longer loss means that it ended.
   LOST_NS = 500_000_000
 
   def __init__(self, CP):
@@ -391,6 +390,7 @@ class WrxDriveInterface(WrxMadsInterface):
     self._lkas_on = 0  # when it was last reported on
     self._released = False  # switched off after having been on
     self._start_pending = False
+    self._session_prev = False
     self._granted = 0  # last time a session was permitted, paused or just started
 
   def _lkas_invalid(self, cam):
@@ -410,12 +410,13 @@ class WrxDriveInterface(WrxMadsInterface):
 
   def _lkas_press(self, cs):
     """Follow Panda's rule for each change of the camera's LKAS setting."""
+    started = self.switch.main_available and not self._session_prev
     if self._last_withdrawal == self._now:
       self._lkas = None  # A change seen across a fault is not a button press.
       self._start_pending = False
       return
     main_on = self.switch.main_on and self.wrx_main_switch.main_on
-    if self.lateral_allowed or self._start_pending or (cs.brakePressed and self.brake_mode != 0):
+    if self.lateral_allowed or self._start_pending or started or (cs.brakePressed and self.brake_mode != 0):
       self._granted = self._now
     if self._start_pending:
       self._start_pending = False
@@ -423,18 +424,20 @@ class WrxDriveInterface(WrxMadsInterface):
     for state in _samples(self.can_parsers[Bus.cam], "ES_LKAS_State", "LKAS_Dash_State"):
       on = bool(state)
       if self._lkas is not None and on != self._lkas:
-        # Panda can have ended the session by itself. Only then does a press
-        # start a new one here. A brake pause is not an end.
+        # Panda can have ended the session by itself. Then switching on starts
+        # a new one here. A brake pause is not an end.
         running = self.switch.main_available and self._now - self._granted < self.LOST_NS
         forward = all(d == 1 for i in range(1, 5) for d in _samples(self.can_parsers[Bus.alt], "WRX_Direction", f"State_{i}"))
-        # Report the session off for one update, so that every start is a new edge.
-        self._start_pending = on and not running and main_on and forward and not (cs.brakePressed and self.brake_mode == 2)
-        self._set_session(False)
+        if not (on and running):
+          # Report the session off for one update, so that every start is a new edge.
+          self._start_pending = on and main_on and forward and not (cs.brakePressed and self.brake_mode == 2)
+          self._set_session(False)
       self._lkas = on
 
   def update(self, can_packets):
     cs = super().update(can_packets)
     self._lkas_press(cs)
+    self._session_prev = self.switch.main_available
     cs.cruiseState.wrxMainQualified = self.wrx_main_switch.main_available
     cs.wrxLkasReleased = self._released
     if cs.cruiseState.enabled:

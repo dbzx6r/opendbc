@@ -150,9 +150,14 @@ class TestWrxTransmit(WrxMadsFixture):
         for state in (self.safety.safety_a.state, self.safety.safety_b.state):
           self.assertFalse(state.wrx_request_prev)
 
+  def eyesight(self):
+    # LKAS that is only ready withdraws in the earlier builds. In the driving build it is the button.
+    active = libsafety_py.WRX_CONTINUITY
+    self.rx("ES_LKAS_State", 2, LKAS_Dash_State=2 if active else 1, LKAS_ACTIVE=active)
+
   def test_interrupted_request_cannot_mask_override_or_eyesight(self):
     self.active()
-    self.rx("ES_LKAS_State", 2, LKAS_Dash_State=1)  # In the driving build this press ends the session.
+    self.eyesight()
     self.assertFalse(self.safety.safety_controls_allowed_mads())
     self.active()
     self.cycle(moving=True, speed_kph=14)
@@ -165,8 +170,8 @@ class TestWrxTransmit(WrxMadsFixture):
     self.assertTrue(self.request(False))
     self.assertTrue(self.request())
 
-  def test_interrupted_hold_still_observes_ready_and_override(self):
-    for event in ("ready", "override"):
+  def test_interrupted_hold_still_observes_eyesight_and_override(self):
+    for event in ("eyesight", "override"):
       with self.subTest(event=event):
         self.active()
         self.cycle(moving=True)
@@ -174,8 +179,8 @@ class TestWrxTransmit(WrxMadsFixture):
         for state in (self.safety.safety_a.state, self.safety.safety_b.state):
           self.assertFalse(state.wrx_request_prev)
           self.assertTrue(state.wrx_interrupted)
-        if event == "ready":
-          self.rx("ES_LKAS_State", 2, LKAS_Dash_State=1)
+        if event == "eyesight":
+          self.eyesight()
           self.assertFalse(self.safety.safety_controls_allowed_mads())
         else:
           self.rx("Steering_Torque", 0, Steer_Torque_Sensor=81)

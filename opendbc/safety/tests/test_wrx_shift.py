@@ -338,16 +338,24 @@ class TestLkasButton(WrxMadsFixture):
         self.check(bool(on))
         self.assertTrue(self.request(bool(on)))
 
-  def test_press_ends_a_main_switch_session(self):
+  def test_on_keeps_and_off_ends_a_main_switch_session(self):
     self.slow_session()
     self.assertTrue(self.request())
-    self.press(1)
-    self.check(False)
-    # Switching off never starts one, whoever switched it.
-    self.press(0)
-    self.check(False)
+    for on in (1, 0, 1, 0):
+      self.press(on)
+      self.check(bool(on))
+
+  def test_setting_follows_the_main_switch(self):
+    # Recorded: with LKAS left on, the dash state goes off and on with cruise main.
+    self.ready()
     self.press(1)
     self.check(True)
+    for _ in range(2):
+      for main, pulse in ((False, True), (False, False), (False, False), (True, True), (True, False)):
+        self.cycle(main, pulse, moving=True, lkas=int(main))
+        if not main:
+          self.check(False)
+      self.check(True)
 
   def test_steering_and_ready_are_the_same_setting(self):
     self.ready()
