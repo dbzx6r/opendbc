@@ -47,6 +47,8 @@ class CarInterface(CarInterfaceBase):
     # Manual cars don't send Transmission
     if candidate == CAR.SUBARU_WRX_2024 and 0x48 not in fingerprint[0]:
       ret.transmissionType = structs.CarParams.TransmissionType.manual
+      # angle LKAS safety is only in debug builds
+      ret.dashcamOnly = is_release
 
     if ret.flags & SubaruFlags.LKAS_ANGLE:
       ret.steerControlType = structs.CarParams.SteerControlType.angle
