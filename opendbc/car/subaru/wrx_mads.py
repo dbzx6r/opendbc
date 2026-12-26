@@ -59,13 +59,25 @@ class _WrxMadsController(CarController):
   START_STEP = 0.1
   START_STEP_GAIN = 0.05
   START_COMMANDS = 5
+  # That growth alone reached 30 deg/s after 0.3 s and threw the wheel 9 deg in
+  # a second at 21 mph (route 43, 9:20). Near center, hold it to 15 deg/s until
+  # 0.6 s, then let it grow again. A start in a turn is not held back, so the
+  # car does not run wide. Chosen by replaying 96 recorded starts.
+  START_STEP_MAX = 0.3
+  START_HOLD_COMMANDS = 30
+  START_CENTER = 12.0
   _commands = 0
+  _start_centered = False
 
   def _limit_start(self, angle, wheel, cc):
     self._commands = self._commands + 1 if self.last_angle_request else 1
     if not cc.wrxMadsMonoTime:
       return angle  # ACC steering keeps the stock start.
+    if self._commands == 1:
+      self._start_centered = abs(wheel) < self.START_CENTER
     step = self.START_STEP + self.START_STEP_GAIN * max(0, self._commands - self.START_COMMANDS)
+    if self._start_centered:
+      step = min(step, self.START_STEP_MAX + self.START_STEP_GAIN * max(0, self._commands - self.START_HOLD_COMMANDS))
     # Start from the wheel itself. While it is still turning, for example after
     # the driver lets go, let the command follow it instead of holding it back.
     last = self.apply_angle_last if self.last_angle_request else wheel
